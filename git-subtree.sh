@@ -1,15 +1,15 @@
 #!/bin/bash
-#
 # git-subtree.sh: split/join git repositories in subdirectories of this one
 #
 # Copyright (C) 2009 Avery Pennarun <apenwarr@gmail.com>
+# Copyright (C) 2026 Hu Sixu <husixu1@hotmail.com>
 #
 # Read lines like the original does: `read` without -r, where a backslash
 # escapes the next character. Functions without arguments assert that.
 # shellcheck disable=SC2162,SC2119,SC2120
+# shellcheck disable=SC2178 # arrays and strings behind namerefs
 
-# Stop unless git runs this script from its exec path, where git-sh-setup is,
-# with the exit status 126.
+# exit status 126 unless git runs this script from its exec path
 gst.__check_installation() {
     local ok=false basename="${0##*[/\\]}"
     # Accept an exec path that leads PATH, as git puts it there, or is the
@@ -19,17 +19,19 @@ gst.__check_installation() {
         [[ ! "$GIT_EXEC_PATH" -ef "${PATH%%:*}" ]] 2>/dev/null || ok=true
     }
     ! "$ok" || return 0
-    printf >&2 '%s\n' 'It looks like either your git installation or your' \
-        'git-subtree installation is broken.' '' 'Tips:' \
-        " - If \`git --exec-path\` does not print the correct path to" \
-        '   your git install directory, then set the GIT_EXEC_PATH' \
-        '   environment variable to the correct directory.' \
-        " - Make sure that your \`$basename\` file is either in your" \
-        "   PATH or in your git exec path (\`$(git --exec-path)\`)." \
-        " - You should run git-subtree as \`git ${basename#git-}\`," \
-        "   not as \`$basename\`."
+    echo 'It looks like either your git installation or your'
+    echo 'git-subtree installation is broken.'
+    echo
+    echo 'Tips:'
+    echo " - If \`git --exec-path\` does not print the correct path to"
+    echo '   your git install directory, then set the GIT_EXEC_PATH'
+    echo '   environment variable to the correct directory.'
+    echo " - Make sure that your \`$basename\` file is either in your"
+    echo "   PATH or in your git exec path (\`$(git --exec-path)\`)."
+    echo " - You should run git-subtree as \`git ${basename#git-}\`,"
+    echo "   not as \`$basename\`."
     exit 126
-}
+} >&2
 
 # Log =========================================================================
 
@@ -37,14 +39,15 @@ gst.inf() { [[ -n "$arg_quiet" ]] || printf '%s\n' "$*"; }
 gst.wrn() { printf '%s\n' "$*" >&2; }
 gst.err() { printf '%s\n' "$*" >&2; }
 gst.crt() { gst.err "$@" && exit 1; }
-gst.dbg() { [[ -z "$arg_debug" ]] || printf '%*s%s\n' $((indent * 2)) '' "$*" >&2; }
+gst.dbg() {
+    [[ -z "$arg_debug" ]] || printf '%*s%s\n' $((indent * 2)) '' "$*" >&2
+}
 
 # Stop if a command fails.
 # $@: command
 gst.__assert() { "$@" || gst.crt "fatal: assertion failed: $*"; }
 
-# Show progress on stderr, unless --quiet is given. Without --debug, keep
-# rewriting one line with `\r`, which only works on a terminal. With it, add
+# Show progress on stderr, unless --quiet is given. With --debug, add
 # a prefix instead, so the progress stays apart from the debug lines.
 # $@: message
 gst.__progress() {
@@ -224,33 +227,38 @@ gst.__cache_setup() {
     gst.dbg "Using cachedir: $cachedir" >&2
 }
 
-# Print the cached commits of those that the cache knows.
-# $@: commits
+# Get the cached commits of those that the cache knows.
+# $1: name of the result array holding them
+# ${@:2}: commits
 gst.__cache_get() {
+    local -n __res_ref="$1"
+    __res_ref=()
     local oldrev='' newrev=''
-    for oldrev in "$@"; do
+    for oldrev in "${@:2}"; do
         [[ -r "$cachedir/$oldrev" ]] || continue
         read newrev <"$cachedir/$oldrev"
-        printf '%s\n' "$newrev"
+        __res_ref+=("$newrev")
     done
 }
 
-# Print the commits that the cache doesn't know.
-# $@: commits
+# Get the commits that the cache doesn't know.
+# $1: name of the result array holding them
+# ${@:2}: commits
 gst.__cache_miss() {
+    local -n __res_ref="$1"
+    __res_ref=()
     local oldrev=''
-    for oldrev in "$@"; do
-        [[ -r "$cachedir/$oldrev" ]] || printf '%s\n' "$oldrev"
+    for oldrev in "${@:2}"; do
+        [[ -r "$cachedir/$oldrev" ]] || __res_ref+=("$oldrev")
     done
 }
 
 # Process the parents that come later in the history than their child.
 # $@: parents
 gst.__check_parents() {
-    local miss=''
     local -a missed=()
-    mapfile -t missed < <(gst.__cache_miss "$@")
-    local indent=$((indent + 1))
+    gst.__cache_miss missed "$@"
+    local indent=$((indent + 1)) miss=''
     for miss in "${missed[@]}"; do
         [[ ! -r "$cachedir/notree/$miss" ]] || continue
         gst.dbg "incorrect order: $miss"
@@ -371,11 +379,12 @@ gst.__find_existing_splits() {
     gst.dbg "Looking for prior splits..."
     local indent=$((indent + 1))
     local dir="$1" rev="$2" repository="$3"
-    local sq='' main='' sub='' a='' b='' junk=''
+    # Look only for adds with --ignore-joins
     local grep_format="^git-subtree-dir: $dir/*\$"
     [[ -z "$arg_split_ignore_joins" ]] ||
         grep_format="^Add '$dir/' from commit '"
     # Read the commits like gst.__find_latest_squash, but all of them
+    local sq='' main='' sub='' a='' b='' junk=''
     while read a b junk; do
         case "$a" in
         START) sq="$b" ;;
@@ -408,32 +417,42 @@ gst.__find_existing_splits() {
 }
 
 # Copy a commit onto another tree, with the author, committer and message of
-# the original, and print the copy. Set the variables of git in a subshell.
+# the original.
 # $1: commit
 # $2: tree
 # $3: options for the parents, as ` -p <commit>` each
+# $4: name of the result variable holding the copy
 gst.__copy_commit() {
-    gst.__assert test $# = 3
+    gst.__assert test $# = 4
+    local -n __res_ref="$4"
     gst.dbg copy_commit "{$1}" "{$2}" "{$3}"
-    (
-        read GIT_AUTHOR_NAME
-        read GIT_AUTHOR_EMAIL
-        read GIT_AUTHOR_DATE
-        read GIT_COMMITTER_NAME
-        read GIT_COMMITTER_EMAIL
-        read GIT_COMMITTER_DATE
-        export GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE \
-            GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_COMMITTER_DATE
-        # The rest of stdin is the message, after the annotation
-        # shellcheck disable=SC2086 # split the option like the original
-        {
-            printf '%s' "$arg_split_annotate"
-            cat
-        } | git commit-tree $arg_gpg_sign "$2" $3
-    ) < <(git log -1 --no-show-signature \
-        --pretty=format:'%an%n%ae%n%aD%n%cn%n%ce%n%cD%n%B' "$1") ||
+    __res_ref=$(gst.__commit_tree_as "$2" "$3" < <(git log -1 \
+        --no-show-signature \
+        --pretty=format:'%an%n%ae%n%aD%n%cn%n%ce%n%cD%n%B' "$1")) ||
         gst.crt "fatal: can't copy commit $1"
 }
+
+# Commit a tree with the author, committer and message that stdin gives, as
+# `git log` prints them, and print the commit. Set git's variables in a
+# subshell.
+# $1: tree
+# $2: options for the parents, as ` -p <commit>` each
+gst.__commit_tree_as() (
+    read GIT_AUTHOR_NAME
+    read GIT_AUTHOR_EMAIL
+    read GIT_AUTHOR_DATE
+    read GIT_COMMITTER_NAME
+    read GIT_COMMITTER_EMAIL
+    read GIT_COMMITTER_DATE
+    export GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE \
+        GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_COMMITTER_DATE
+    # The rest of stdin is the message, after the annotation
+    # shellcheck disable=SC2086 # split the option like the original
+    {
+        printf '%s' "$arg_split_annotate"
+        cat
+    } | git commit-tree $arg_gpg_sign "$1" $2
+)
 
 # Print the message of a commit that adds the subtree. A rejoin message has
 # the trailers already.
@@ -486,12 +505,14 @@ gst.__rejoin_msg() {
 # $3: new subtree commit
 gst.__squash_msg() {
     gst.__assert test $# = 3
-    local dir="$1" oldsub="$2" newsub="$3" newsub_short='' oldsub_short=''
+    local dir="$1" oldsub="$2" newsub="$3" newsub_short=''
     newsub_short=$(git rev-parse --short "$newsub")
+    # Describe the first squash by its content, the next by their commits
     [[ -n "$oldsub" ]] || {
         printf '%s\n' "Squashed '$dir/' content from commit $newsub_short"
     }
     [[ -z "$oldsub" ]] || {
+        local oldsub_short=''
         oldsub_short=$(git rev-parse --short "$oldsub")
         printf '%s\n' \
             "Squashed '$dir/' changes from $oldsub_short..$newsub_short" ''
@@ -503,29 +524,33 @@ gst.__squash_msg() {
     printf '%s\n' '' "git-subtree-dir: $dir" "git-subtree-split: $newsub"
 }
 
-# Print the tree of a commit.
+# Get the tree of a commit.
 # $1: commit
+# $2: name of the result variable holding the tree
 gst.__toptree_for_commit() {
-    gst.__assert test $# = 1
-    local commit="$1"
-    git rev-parse --verify "$commit^{tree}" || exit $?
+    gst.__assert test $# = 2
+    local -n __res_ref="$2"
+    __res_ref=$(git rev-parse --verify "$1^{tree}") || exit $?
 }
 
-# Print the tree of a directory in a commit, nothing if it isn't there or is
-# a submodule.
+# Get the tree of a directory in a commit, empty if it isn't there or is a
+# submodule.
 # $1: commit
 # $2: directory
+# $3: name of the result variable holding the tree
 gst.__subtree_for_commit() {
-    gst.__assert test $# = 2
-    local commit="$1" dir="$2" mode='' type='' tree='' name=''
-    # Print the first tree, and skip submodules
+    gst.__assert test $# = 3
+    local -n __res_ref="$3"
+    __res_ref=''
+    # Take the first tree, and skip submodules
+    local mode='' type='' object='' name=''
     # shellcheck disable=SC2034 # read mode for the position of type
-    while read mode type tree name; do
-        gst.__assert test "$name" = "$dir"
+    while read mode type object name; do
+        gst.__assert test "$name" = "$2"
         case "$type" in
         commit) continue ;;
         tree)
-            printf '%s\n' "$tree"
+            __res_ref="$object"
             break
             ;;
         *)
@@ -533,20 +558,7 @@ gst.__subtree_for_commit() {
                 "commit"
             ;;
         esac
-    done < <(git ls-tree "$commit" -- "$dir") || exit $?
-}
-
-# Check whether a tree differs from that of its only parent. Count it as
-# changed with more or fewer parents.
-# $1: tree
-# ${@:2}: parents
-gst.__tree_changed() {
-    gst.__assert test $# -gt 0
-    local tree=$1 ptree=''
-    shift
-    [[ $# -eq 1 ]] || return 0
-    ptree=$(gst.__toptree_for_commit "$1") || exit $?
-    [[ "$ptree" != "$tree" ]]
+    done < <(git ls-tree "$1" -- "$2") || exit $?
 }
 
 # Commit a squash of the subtree at a commit, after the last squash if any,
@@ -557,7 +569,7 @@ gst.__tree_changed() {
 gst.__new_squash_commit() {
     gst.__assert test $# = 3
     local old="$1" oldsub="$2" newsub="$3" tree=''
-    tree=$(gst.__toptree_for_commit "$newsub") || exit $?
+    gst.__toptree_for_commit "$newsub" tree
     # shellcheck disable=SC2086 # split the option like the original
     [[ -z "$old" ]] || {
         gst.__squash_msg "$dir" "$oldsub" "$newsub" |
@@ -569,25 +581,31 @@ gst.__new_squash_commit() {
         git commit-tree $arg_gpg_sign "$tree" || exit $?
 }
 
-# Print the split commit of a commit: an identical parent, unless history
+# Get the split commit of a commit: an identical parent, unless history
 # along another parent must be kept, else a copy on the new parents.
 # $1: commit
 # $2: tree of the subtree in it
 # $3: split commits of its parents, separated by blanks
+# $4: name of the result variable holding the split commit
 gst.__copy_or_skip() {
-    gst.__assert test $# = 3
-    local rev="$1" tree="$2" parent='' ptree='' identical='' nonidentical=''
-    local copycommit='' mergebase='' gp='' is_new='' extras='' p=''
+    gst.__assert test $# = 4
+    local -n __res_ref="$4"
+    gst.__assert test -n "$2"
+
+    # Find a parent with the same tree, and the parent options of the copy
+    local parent='' ptree='' identical='' nonidentical='' copycommit=''
+    local mergebase='' gp='' is_new='' p=''
     # shellcheck disable=SC2206 # split the list like the original
     local -a newparent_list=($3)
     local -a gotparents=()
-    gst.__assert test -n "$tree"
     for parent in "${newparent_list[@]}"; do
-        ptree=$(gst.__toptree_for_commit "$parent") || exit $?
+        # Ask git only for the trees of commits this run didn't split
+        ptree="${split_trees[$parent]}"
+        [[ -n "$ptree" ]] || gst.__toptree_for_commit "$parent" ptree
         [[ -n "$ptree" ]] || continue
         # An identical parent could be used in place of this commit. With
         # two, check whether one is an ancestor of the other, else copy.
-        [[ "$ptree" != "$tree" ]] || {
+        [[ "$ptree" != "$2" ]] || {
             [[ -n "$identical" ]] || identical="$parent"
             [[ "$identical" == "$parent" ]] || {
                 mergebase=$(git merge-base "$identical" "$parent")
@@ -596,7 +614,7 @@ gst.__copy_or_skip() {
                     copycommit=1
             }
         }
-        [[ "$ptree" == "$tree" ]] || nonidentical="$parent"
+        [[ "$ptree" == "$2" ]] || nonidentical="$parent"
 
         # Sometimes both old parents map to the same new one: take it once
         is_new=1
@@ -613,15 +631,16 @@ gst.__copy_or_skip() {
     done
 
     # Keep the history along the other branch
+    local extras=''
     [[ -z "$identical" || -z "$nonidentical" ]] || {
         extras=$(git rev-list --count "$identical..$nonidentical")
         [[ "$extras" -eq 0 ]] || copycommit=1
     }
     [[ -z "$identical" || -n "$copycommit" ]] || {
-        printf '%s\n' "$identical"
+        __res_ref="$identical"
         return
     }
-    gst.__copy_commit "$rev" "$tree" "$p" || exit $?
+    gst.__copy_commit "$1" "$2" "$p" "$4"
 }
 
 # Stop if the working tree or the index has changes.
@@ -647,7 +666,7 @@ gst.__ensure_valid_ref_format() {
 #     of order read them from the repository.
 gst.__process_split_commit() {
     gst.__assert test $# = 2
-    local rev="$1" parents="$2" exists='' newparents='' tree='' newrev=''
+    local rev="$1" parents="$2"
     # Count the commits that rev-list gave and those it gave too late
     [[ $indent -ne 0 ]] || revcount=$((revcount + 1))
     [[ $indent -eq 0 ]] || {
@@ -656,32 +675,44 @@ gst.__process_split_commit() {
     }
     gst.__progress "$revcount/$revmax ($createcount) [$extracount]"
 
+    # Skip a commit split already
     gst.dbg "Processing commit: $rev"
     local indent=$((indent + 1))
-    exists=$(gst.__cache_get "$rev") || exit $?
-    [[ -z "$exists" ]] || {
-        gst.dbg "prior: $exists"
+    local -a exists=()
+    gst.__cache_get exists "$rev"
+    [[ ${#exists[@]} -eq 0 ]] || {
+        gst.dbg "prior: ${exists[0]}"
         return
     }
+
+    # Split the parents first, and find their split commits
     createcount=$((createcount + 1))
     gst.dbg "parents: $parents"
     # shellcheck disable=SC2206 # split the list like the original
     local -a parent_list=($parents)
+    local -a newparent_list=()
     gst.__check_parents "${parent_list[@]}"
-    newparents=$(gst.__cache_get "${parent_list[@]}") || exit $?
+    gst.__cache_get newparent_list "${parent_list[@]}"
+    # Join them with newlines, like the original
+    local newparents=''
+    printf -v newparents '%s\n' "${newparent_list[@]}"
+    newparents="${newparents%$'\n'}"
     gst.dbg "newparents: $newparents"
 
-    tree=$(gst.__subtree_for_commit "$rev" "$dir") || exit $?
-    gst.dbg "tree is: $tree"
     # A commit without the subtree: is it a mainline one? Does it matter?
+    local tree=''
+    gst.__subtree_for_commit "$rev" "$dir" tree
+    gst.dbg "tree is: $tree"
     [[ -n "$tree" ]] || {
         gst.__set_notree "$rev"
         [[ -z "$newparents" ]] || gst.__cache_set "$rev" "$rev"
         return
     }
 
-    newrev=$(gst.__copy_or_skip "$rev" "$tree" "$newparents") || exit $?
+    local newrev=''
+    gst.__copy_or_skip "$rev" "$tree" "$newparents" newrev
     gst.dbg "newrev is: $newrev"
+    split_trees["$newrev"]="$tree"
     gst.__cache_set "$rev" "$newrev"
     gst.__cache_set latest_new "$newrev"
     gst.__cache_set latest_old "$rev"
@@ -724,23 +755,27 @@ gst.__add_repository() {
 # $1: commit, checked by gst.add
 gst.__add_commit() {
     gst.__assert test $# = 1
-    local rev='' tree='' headrev='' commit='' revp=''
-    local -a headp=()
+    local rev=''
     rev=$(git rev-parse --verify "$1^{commit}") || exit $?
 
+    # Put the subtree into the index, and write the tree of the merge
     gst.dbg "Adding $dir as '$rev'..."
     # Read the tree only for a genuine add, not the one of a rejoin
     [[ -n "$arg_split_rejoin" ]] ||
         git read-tree --prefix="$dir" "$rev" || exit $?
     git checkout -- "$dir" || exit $?
+    local tree=''
     tree=$(git write-tree) || exit $?
 
     # Merge with HEAD, unless it is the commit itself
+    local headrev=''
+    local -a headp=()
     headrev=$(git rev-parse --verify HEAD) || exit $?
     [[ -z "$headrev" || "$headrev" == "$rev" ]] || headp=(-p "$headrev")
 
-    # Commit a squash of the subtree as the second parent, or the commit
-
+    # Commit with a squash of the subtree as the second parent, or with the
+    # commit itself
+    local commit=''
     # shellcheck disable=SC2086 # split the option like the original
     [[ -z "$arg_addmerge_squash" ]] || {
         rev=$(gst.__new_squash_commit "" "" "$rev") || exit $?
@@ -750,6 +785,7 @@ gst.__add_commit() {
     }
     # shellcheck disable=SC2086 # split the option like the original
     [[ -n "$arg_addmerge_squash" ]] || {
+        local revp=''
         revp=$(peel_committish "$rev") || exit $?
         commit=$(gst.__add_msg "$dir" "$headrev" "$rev" |
             git commit-tree $arg_gpg_sign "$tree" "${headp[@]}" \
@@ -763,17 +799,16 @@ gst.__add_commit() {
 # $1 (optional): commit to split, HEAD by default
 # $2 (optional): repository to fetch split commits from
 gst.split() {
-    local rev='' repository='' unrevs='' latest_new='' latest_old=''
-    local action='' commit='' parents='' squash='' onto_rev=''
-    local -a excludes=()
+    # Find the commit, and check the prefix in it, not in the working tree
     [[ $# -le 2 ]] || gst.crt "fatal: you must provide exactly one revision," \
         "and optionally a repository.  Got: '$*'"
+    local rev=''
     [[ $# -ne 0 ]] || rev=$(git rev-parse HEAD)
     [[ $# -eq 0 ]] || rev=$(git rev-parse -q --verify "$1^{commit}") ||
         gst.crt "fatal: '$1' does not refer to a commit"
-    # Check the prefix against the commit, not the working tree
     git cat-file -e "$rev:$dir" 2>/dev/null ||
         gst.crt "fatal: '$dir' does not exist; use 'git subtree add'"
+    local repository=''
     [[ $# -ne 2 ]] || repository="$2"
     [[ -z "$arg_split_rejoin" ]] || gst.__ensure_clean
 
@@ -783,42 +818,55 @@ gst.split() {
     # themselves
     [[ -z "$arg_split_onto" ]] || {
         gst.dbg "Reading history for --onto=$arg_split_onto..."
+        local onto_rev=''
         # shellcheck disable=SC2086 # split the option like the original
         while read onto_rev; do
             gst.dbg "cache: $onto_rev"
             gst.__cache_set "$onto_rev" "$onto_rev"
         done < <(git rev-list $arg_split_onto) || exit $?
     }
+    # Map the splits of earlier runs, and leave the history before them out
+    local unrevs=''
+    local -a excludes=()
     unrevs="$(gst.__find_existing_splits "$dir" "$rev" "$repository")" ||
         exit $?
     [[ -z "$unrevs" ]] || mapfile -t excludes <<<"$unrevs"
 
-    # Don't restrict rev-list to the directory: some parents have the
-    # subtree at their root, which wouldn't match
-    local revmax='' revcount=0 createcount=0 extracount=0
-    revmax=$(git rev-list --topo-order --reverse --parents "$rev" \
-        "${excludes[@]}" | wc -l)
-    # Split the commits, parents first, as far as rev-list knows them
-    while read commit parents; do
+    # Split the commits, parents first, as far as rev-list knows them. Don't
+    # restrict rev-list to the directory: some parents have the subtree at
+    # their root, which wouldn't match. List them once, for the count too.
+    # Keep the trees of the split commits, for gst.__copy_or_skip
+    local -A split_trees=()
+    local revmax=0 revcount=0 createcount=0 extracount=0 line=''
+    local commit='' parents=''
+    local -a lines=()
+    mapfile -t lines < <(git rev-list --topo-order --reverse --parents \
+        "$rev" "${excludes[@]}")
+    revmax=${#lines[@]}
+    for line in "${lines[@]}"; do
+        read commit parents <<<"$line"
         gst.__process_split_commit "$commit" "$parents"
-    done < <(git rev-list --topo-order --reverse --parents "$rev" \
-        "${excludes[@]}") || exit $?
-
-    latest_new=$(gst.__cache_get latest_new) || exit $?
+    done || exit $?
+    local -a found=()
+    gst.__cache_get found latest_new
+    local latest_new="${found[0]}"
     [[ -n "$latest_new" ]] || gst.crt "fatal: no new revisions were found"
 
     # Merge the split history back, as an add the first time
     [[ -z "$arg_split_rejoin" ]] || {
         gst.dbg "Merging split branch into HEAD..."
-        latest_old=$(gst.__cache_get latest_old) || exit $?
-        arg_addmerge_message="$(gst.__rejoin_msg "$dir" "$latest_old" \
+        gst.__cache_get found latest_old
+        arg_addmerge_message="$(gst.__rejoin_msg "$dir" "${found[0]}" \
             "$latest_new")" || exit $?
+        # Run it in a subshell like the original: its errors only stop it
+        local squash=''
         squash="$(gst.__find_latest_squash "$dir")"
         [[ -n "$squash" ]] || gst.add "$latest_new" >&2 || exit $?
         [[ -z "$squash" ]] || gst.merge "$latest_new" >&2 || exit $?
     }
+    # Create or move the branch, only along its own history
     [[ -z "$arg_split_branch" ]] || {
-        action='Created'
+        local action='Created'
         ! gst.__rev_exists "refs/heads/$arg_split_branch" || {
             git merge-base --is-ancestor "$arg_split_branch" \
                 "$latest_new" ||
@@ -838,15 +886,17 @@ gst.split() {
 # $1: commit
 # $2 (optional): repository to fetch split commits from
 gst.merge() {
-    local rev='' repository='' first_split='' old='' sub='' new=''
     [[ $# -ge 1 && $# -le 2 ]] || gst.crt "fatal: you must provide exactly" \
         "one revision, and optionally a repository. Got: '$*'"
+    local rev='' repository=''
     rev=$(git rev-parse -q --verify "$1^{commit}") ||
         gst.crt "fatal: '$1' does not refer to a commit"
     [[ $# -ne 2 ]] || repository="$2"
     gst.__ensure_clean
 
+    # Squash the new commits after the last squash, and merge that instead
     [[ -z "$arg_addmerge_squash" ]] || {
+        local first_split='' old='' sub='' new=''
         first_split="$(gst.__find_latest_squash "$dir" "$repository")" ||
             exit $?
         [[ -n "$first_split" ]] ||
