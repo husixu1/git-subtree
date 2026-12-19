@@ -93,6 +93,7 @@ gst.main() {
     spec+=" options for 'split' (also: 'push')$nl"
     spec+="annotate=     add a prefix to commit message of new commits$nl"
     spec+="b,branch!=    create a new branch from the split subtree$nl"
+    spec+="cache         use the cache of earlier splits (default)$nl"
     spec+="ignore-joins  ignore prior --rejoin commits$nl"
     spec+="onto=         try connecting new tree to an existing one$nl"
     spec+="rejoin        merge the new branch back into HEAD$nl"
@@ -155,6 +156,7 @@ gst.main() {
     arg_split_branch=
     arg_split_onto=
     arg_split_ignore_joins=
+    arg_split_no_cache=
     arg_split_annotate=
     arg_addmerge_squash=
     arg_addmerge_message=
@@ -175,6 +177,8 @@ gst.main() {
         --rejoin | --no-rejoin) gst.__set_option split ;;
         --ignore-joins) gst.__set_option split arg_split_ignore_joins 1 ;;
         --no-ignore-joins) gst.__set_option split arg_split_ignore_joins ;;
+        --cache) gst.__set_option split arg_split_no_cache ;;
+        --no-cache) gst.__set_option split arg_split_no_cache 1 ;;
         --message=*)
             gst.__set_option addmerge arg_addmerge_message "${opt#*=}"
             ;;
@@ -214,17 +218,95 @@ gst.main() {
 
 # Helpers =====================================================================
 
-# Make an empty cache for this process, which maps commits of the main
-# history to commits of the split one.
-gst.__cache_setup() {
-    gst.__assert test $# = 0
-    cachedir="$GIT_DIR/subtree-cache/$$"
-    rm -rf "$cachedir" || gst.crt "fatal: can't delete old cachedir: $cachedir"
-    mkdir -p "$cachedir" ||
-        gst.crt "fatal: can't create new cachedir: $cachedir"
-    mkdir -p "$cachedir/notree" ||
-        gst.crt "fatal: can't create new cachedir: $cachedir/notree"
-    gst.dbg "Using cachedir: $cachedir" >&2
+# The cache maps commits of the main history to commits of the split one,
+# in split_cache, and notes the commits without the subtree in
+# split_notree: two dicts of gst.split. Earlier splits with the same options
+# and trailers left theirs in a directory, which makes a split incremental:
+# a split commit depends only on its commit and the split commits of its
+# parents, so the cache gives what a full split would.
+
+# Find the directory of the cache for the options of this split and the
+# mappings that it holds already, from --onto and the trailers in history.
+# $1: name of the result variable holding the directory
+gst.__cache_dir() {
+    local -n __res_ref="$1"
+    local key='' entries='' onto='' oldrev=''
+    # shellcheck disable=SC2086 # split the option like the original
+    [[ -z "$arg_split_onto" ]] || onto=$(git rev-parse $arg_split_onto)
+    for oldrev in "${!split_cache[@]}"; do
+        entries+="$oldrev ${split_cache[$oldrev]}"$'\n'
+    done
+    key=$(printf '%s\n' 1 "$dir" "$arg_split_annotate" "$arg_gpg_sign" \
+        "$onto" "$arg_split_ignore_joins" "$(sort <<<"$entries")" |
+        git hash-object --stdin) || exit $?
+    __res_ref="$GIT_DIR/subtree-cache/$key"
+}
+
+# Load the cache of earlier splits, without split commits that git pruned
+# since. Keep what this split cached already.
+# $1: directory of the cache
+# $2: name of the result array holding the commits split before
+gst.__cache_load() {
+    local -n __res_ref="$2"
+    __res_ref=()
+    [[ -f "$1/map" ]] || return 0
+    local -a lines=() saved_tips=()
+    local line='' oldrev='' newrev='' type=''
+    mapfile -t lines <"$1/map"
+    [[ ! -f "$1/tips" ]] || mapfile -t saved_tips <"$1/tips"
+
+    # Ask git once which of the split commits and tips exist
+    local -A exists=()
+    while read -r line type; do
+        [[ "$type" == missing ]] || exists["$line"]=1
+    done < <(printf '%s\n' "${lines[@]#* }" "${saved_tips[@]}" |
+        git cat-file --batch-check='%(objectname) %(objecttype)')
+
+    for line in "${lines[@]}"; do
+        read -r oldrev newrev <<<"$line"
+        [[ -n "${exists[$newrev]}" && -z "${split_cache[$oldrev]}" ]] ||
+            continue
+        split_cache["$oldrev"]="$newrev"
+    done
+    [[ ! -f "$1/notree" ]] || {
+        mapfile -t lines <"$1/notree"
+        for line in "${lines[@]}"; do
+            [[ -z "$line" ]] || split_notree["$line"]=1
+        done
+    }
+    for line in "${saved_tips[@]}"; do
+        [[ -z "${exists[$line]}" ]] || __res_ref+=("$line")
+    done
+}
+
+# Save the cache for the next split, with the commit split now as a tip, and
+# keep its split commit from git's gc with a ref.
+# $1: directory of the cache
+# $2: commit split now
+# $3: its split commit
+# ${@:4}: commits split before
+gst.__cache_save() {
+    mkdir -p "$1" || gst.crt "fatal: can't create new cachedir: $1"
+    local oldrev='' tip=''
+    local -A tips=()
+    # Write each file whole, then move it in place
+    for oldrev in "${!split_cache[@]}"; do
+        [[ "$oldrev" == latest_* ]] ||
+            printf '%s %s\n' "$oldrev" "${split_cache[$oldrev]}"
+    done >"$1/map.$$" || gst.crt "fatal: can't write the cache: $1"
+    for oldrev in "${!split_notree[@]}"; do
+        printf '%s\n' "$oldrev"
+    done >"$1/notree.$$" || gst.crt "fatal: can't write the cache: $1"
+    for tip in "${@:4}" "$2"; do
+        [[ -n "${tips[$tip]}" ]] || printf '%s\n' "$tip"
+        tips["$tip"]=1
+    done >"$1/tips.$$" || gst.crt "fatal: can't write the cache: $1"
+    mv -f "$1/map.$$" "$1/map" || gst.crt "fatal: can't write the cache: $1"
+    mv -f "$1/notree.$$" "$1/notree" ||
+        gst.crt "fatal: can't write the cache: $1"
+    mv -f "$1/tips.$$" "$1/tips" || gst.crt "fatal: can't write the cache: $1"
+    git update-ref -m 'subtree split cache' \
+        "refs/subtree-cache/${1##*/}" "$3" || exit $?
 }
 
 # Get the cached commits of those that the cache knows.
@@ -233,11 +315,10 @@ gst.__cache_setup() {
 gst.__cache_get() {
     local -n __res_ref="$1"
     __res_ref=()
-    local oldrev='' newrev=''
+    local oldrev=''
     for oldrev in "${@:2}"; do
-        [[ -r "$cachedir/$oldrev" ]] || continue
-        read newrev <"$cachedir/$oldrev"
-        __res_ref+=("$newrev")
+        [[ -z "${split_cache[$oldrev]}" ]] ||
+            __res_ref+=("${split_cache[$oldrev]}")
     done
 }
 
@@ -249,7 +330,7 @@ gst.__cache_miss() {
     __res_ref=()
     local oldrev=''
     for oldrev in "${@:2}"; do
-        [[ -r "$cachedir/$oldrev" ]] || __res_ref+=("$oldrev")
+        [[ -n "${split_cache[$oldrev]}" ]] || __res_ref+=("$oldrev")
     done
 }
 
@@ -260,7 +341,7 @@ gst.__check_parents() {
     gst.__cache_miss missed "$@"
     local indent=$((indent + 1)) miss=''
     for miss in "${missed[@]}"; do
-        [[ ! -r "$cachedir/notree/$miss" ]] || continue
+        [[ -z "${split_notree[$miss]}" ]] || continue
         gst.dbg "incorrect order: $miss"
         gst.__process_split_commit "$miss" ""
     done
@@ -270,7 +351,7 @@ gst.__check_parents() {
 # $1: commit
 gst.__set_notree() {
     gst.__assert test $# = 1
-    printf '1\n' >"$cachedir/notree/$1"
+    split_notree["$1"]=1
 }
 
 # Cache the split commit of a commit. Only latest_old and latest_new may be
@@ -279,11 +360,10 @@ gst.__set_notree() {
 # $2: commit of the split history
 gst.__cache_set() {
     gst.__assert test $# = 2
-    local oldrev="$1" newrev="$2"
-    [[ "$oldrev" == latest_old || "$oldrev" == latest_new ||
-        ! -e "$cachedir/$oldrev" ]] ||
-        gst.crt "fatal: cache for $oldrev already exists!"
-    printf '%s\n' "$newrev" >"$cachedir/$oldrev"
+    [[ "$1" == latest_old || "$1" == latest_new ||
+        -z "${split_cache[$1]}" ]] ||
+        gst.crt "fatal: cache for $1 already exists!"
+    split_cache["$1"]="$2"
 }
 
 # Check that a revision exists.
@@ -293,12 +373,14 @@ gst.__rev_exists() {
     git rev-parse "$1" >/dev/null 2>&1
 }
 
-# Print the parent of a commit to leave it out of rev-list. Print nothing
-# without a parent: rev-list won't list it anyway.
+# Leave the parent of a commit out of rev-list. Do nothing without a
+# parent: rev-list won't list it anyway.
 # $1: commit
+# $2: name of the result array to add `^<commit>^` to
 gst.__try_remove_previous() {
-    gst.__assert test $# = 1
-    ! gst.__rev_exists "$1^" || printf '%s\n' "^$1^"
+    gst.__assert test $# = 2
+    local -n __res_ref="$2"
+    ! gst.__rev_exists "$1^" || __res_ref+=("^$1^")
 }
 
 # Resolve the commit of a git-subtree-split trailer. Fetch it from the
@@ -319,7 +401,7 @@ gst.__process_subtree_split_trailer() {
             message+=$'\nhint:    git fetch <subtree-repository> '"$split"
             gst.crt "$message"
         }
-        git fetch "$repository" "$split"
+        git fetch "$repository" "$split" >&2
         resolved="$(git rev-parse --verify --quiet "$split^{commit}")" ||
             gst.crt "$message"
     }
@@ -368,14 +450,17 @@ gst.__find_latest_squash() {
         --pretty=format:'START %H%n%s%n%n%b%nEND%n' HEAD) || exit $?
 }
 
-# Cache the splits and squashes that earlier runs made, and print the
+# Cache the splits and squashes that earlier runs made, and find the
 # commits before them, to leave those out of rev-list.
 # $1: directory of the subtree
 # $2: commit to look from
-# $3 (optional): repository to fetch split commits from
+# $3: repository to fetch split commits from, may be empty
+# $4: name of the result array holding the arguments `^<commit>` for
+#     rev-list
 gst.__find_existing_splits() {
-    gst.__assert test $# -ge 2
-    gst.__assert test $# -le 3
+    gst.__assert test $# = 4
+    local -n __res_ref="$4"
+    __res_ref=()
     gst.dbg "Looking for prior splits..."
     local indent=$((indent + 1))
     local dir="$1" rev="$2" repository="$3"
@@ -405,8 +490,8 @@ gst.__find_existing_splits() {
                 gst.dbg "  Prior: $main -> $sub"
                 gst.__cache_set "$main" "$sub"
                 gst.__cache_set "$sub" "$sub"
-                gst.__try_remove_previous "$main"
-                gst.__try_remove_previous "$sub"
+                gst.__try_remove_previous "$main" "$4"
+                gst.__try_remove_previous "$sub" "$4"
             }
             main=
             sub=
@@ -813,7 +898,7 @@ gst.split() {
     [[ -z "$arg_split_rejoin" ]] || gst.__ensure_clean
 
     gst.dbg "Splitting $dir..."
-    gst.__cache_setup || exit $?
+    local -A split_cache=() split_notree=()
     # The history of --onto is the subtree already: map its commits to
     # themselves
     [[ -z "$arg_split_onto" ]] || {
@@ -826,11 +911,19 @@ gst.split() {
         done < <(git rev-list $arg_split_onto) || exit $?
     }
     # Map the splits of earlier runs, and leave the history before them out
-    local unrevs=''
     local -a excludes=()
-    unrevs="$(gst.__find_existing_splits "$dir" "$rev" "$repository")" ||
-        exit $?
-    [[ -z "$unrevs" ]] || mapfile -t excludes <<<"$unrevs"
+    gst.__find_existing_splits "$dir" "$rev" "$repository" excludes
+
+    # Load the cache of earlier splits with these options and mappings,
+    # unless --no-cache, and leave the commits they split out
+    local cachedir=''
+    local -a tips=()
+    gst.__cache_dir cachedir
+    gst.dbg "Using cachedir: $cachedir" >&2
+    [[ -z "$arg_split_no_cache" ]] || rm -rf -- "$cachedir" ||
+        gst.crt "fatal: can't delete old cachedir: $cachedir"
+    gst.__cache_load "$cachedir" tips
+    excludes+=("${tips[@]/#/^}")
 
     # Split the commits, parents first, as far as rev-list knows them. Don't
     # restrict rev-list to the directory: some parents have the subtree at
@@ -847,16 +940,23 @@ gst.split() {
         read commit parents <<<"$line"
         gst.__process_split_commit "$commit" "$parents"
     done || exit $?
-    local -a found=()
-    gst.__cache_get found latest_new
-    local latest_new="${found[0]}"
+    # Split the commit itself if an earlier split left it out
+    [[ -n "${split_cache[$rev]}" || -n "${split_notree[$rev]}" ]] ||
+        gst.__process_split_commit "$rev" "$(git rev-parse "$rev^@")"
+
+    # Take the split commit of the commit, which the last one processed
+    # has, unless the cache had it
+    local latest_new="${split_cache[latest_new]}" latest_old="$rev"
+    [[ -n "${split_notree[$rev]}" ]] || latest_new="${split_cache[$rev]}"
+    [[ -z "${split_notree[$rev]}" ]] ||
+        latest_old="${split_cache[latest_old]}"
     [[ -n "$latest_new" ]] || gst.crt "fatal: no new revisions were found"
+    gst.__cache_save "$cachedir" "$rev" "$latest_new" "${tips[@]}"
 
     # Merge the split history back, as an add the first time
     [[ -z "$arg_split_rejoin" ]] || {
         gst.dbg "Merging split branch into HEAD..."
-        gst.__cache_get found latest_old
-        arg_addmerge_message="$(gst.__rejoin_msg "$dir" "${found[0]}" \
+        arg_addmerge_message="$(gst.__rejoin_msg "$dir" "$latest_old" \
             "$latest_new")" || exit $?
         # Run it in a subshell like the original: its errors only stop it
         local squash=''
