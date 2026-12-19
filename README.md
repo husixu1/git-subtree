@@ -2,8 +2,11 @@
 
 `git-subtree.sh` is git's `git subtree` (from `contrib/subtree`, git 2.54), rewritten in bash. It
 behaves like the original: same commands, options, messages and commits, checked with git's own
-tests, which `tests/` holds as bash_unit tests. Only the code differs, and `split` is faster (about a
-third on a history of 400 commits).
+tests, which `tests/` holds as bash_unit tests. The code differs, and `split` is faster: about a
+third on a full split, and incremental after that. It keeps a cache of earlier splits, so a split
+processes only the commits since, with the same result as a full split (see [The cache](#the-cache)).
+That does automatically what `--graft-parent`, a patch from a Stack Overflow answer of 2013, did by
+hand, without `--rejoin` and without new commits in the main history.
 
 Install it as `git-subtree` in git's exec path (`git --exec-path`), or anywhere git finds it, and run
 it as `git subtree`. It needs bash and git; it sources git's `git-sh-setup`.
@@ -38,18 +41,22 @@ off:
 | Section | Functions | Role |
 |---|---|---|
 | Log | `gst.inf`, `gst.wrn`, `gst.err`, `gst.crt`, `gst.dbg`, `gst.__progress` | output; `gst.crt` prints and exits 1, like `die` |
-| Main | `gst.main` | parses the options, checks the prefix, runs `gst.<command>` |
+| Main | `gst.__normalize_args`, `gst.parse_args`, `gst.main` | read the options into a dict, check the prefix, run `gst.<command>` |
 | Helpers | `gst.__cache_*`, `gst.__find_*`, `gst.__copy_*`, `gst.__*_msg`, ... | the cache, the trailers, the commits |
 | Commands | `gst.add`, `gst.merge`, `gst.split`, `gst.pull`, `gst.push` | one per command |
 
-Global state: the options (`arg_*`), `dir` (the prefix without a trailing slash), `cachedir`, and
-`indent`, the depth of calls for `--debug`.
+The options live in one dict, `opts` of `gst.main`, with `dir` (the prefix without a trailing slash).
+Commands get its name as their first argument, helpers the values they need, or its name where they
+need several. Global state is only for the log: `log_quiet`, `log_debug`, and `indent`, the depth of
+calls for `--debug`.
 
 ## Option parsing
 
-`gst.main` lets `git rev-parse --parseopt` normalize the arguments, against the spec in `spec`. It
-prints `set -- <args>` (or the usage and an `exit`), which `eval` runs. The arguments are read twice:
-first only for the command and `--rejoin`, which decide the options allowed, then for real.
+`gst.__normalize_args` lets `git rev-parse --parseopt` normalize the arguments, against the spec in
+`spec`. It prints `set -- <args>` (or the usage and an `exit`), which `eval` runs. `gst.parse_args`
+reads them twice into the dict: first only for the command and `--rejoin`, which decide the options
+allowed, then for real. The dict's `count` says how many arguments that took; the rest go to the
+command.
 
 ```mermaid
 flowchart LR
@@ -58,7 +65,7 @@ flowchart LR
     E -- option of another command --> X[["die"]]
 ```
 
-`gst.__set_option <commands> [<variable> [<value>]]` checks that the command takes the option and
+`gst.__set_option <commands> [<key> [<value>]]` checks that the command takes the option and
 sets it. It exists only while parsing. `split` and `push` take the options of `add` and `merge` too
 with `--rejoin`, as they then add or merge.
 
@@ -78,19 +85,30 @@ flowchart LR
 
 ```mermaid
 gitGraph
-    commit id: "m1"
     branch subtree
+    checkout main
+    commit id: "m1"
+    checkout subtree
     commit id: "s1"
     commit id: "s2"
     checkout main
     merge subtree id: "Add 'lib/'"
 ```
 
-(The graphs draw the subtree's history as a branch; it is an unrelated history.)
-
 With `--squash`, the second parent is instead a single *squash* commit with the tree of the subtree
 and no history: `Squashed 'lib/' content from commit s2`. `gst.__new_squash_commit` makes it; a later
 squash has the previous one as its parent, so the squashes form a history of their own.
+
+```mermaid
+gitGraph
+    branch squashes
+    checkout main
+    commit id: "m1"
+    checkout squashes
+    commit id: "content from s2"
+    checkout main
+    merge squashes id: "Add 'lib/' (squash)"
+```
 
 ## merge and pull
 
@@ -107,6 +125,44 @@ flowchart LR
     D -- no --> E["new squash<br>parent: old squash"] --> M
 ```
 
+A merge or a pull brings the new commits of the subtree history in, `s3` here, with a merge commit
+of git's:
+
+```mermaid
+gitGraph
+    branch subtree
+    checkout main
+    commit id: "m1"
+    checkout subtree
+    commit id: "s1"
+    commit id: "s2"
+    checkout main
+    merge subtree id: "Add 'lib/'"
+    commit id: "m2"
+    checkout subtree
+    commit id: "s3"
+    checkout main
+    merge subtree id: "Merge s3"
+```
+
+With `--squash`, the main history gets only a squash of `s2..s3`, the child of the last squash:
+
+```mermaid
+gitGraph
+    branch squashes
+    checkout main
+    commit id: "m1"
+    checkout squashes
+    commit id: "content from s2"
+    checkout main
+    merge squashes id: "Add 'lib/'"
+    commit id: "m2"
+    checkout squashes
+    commit id: "changes from s2..s3"
+    checkout main
+    merge squashes id: "Merge squash"
+```
+
 `gst.__find_latest_squash` reads `git log --grep=git-subtree-dir` of HEAD, newest first, and stops
 at the first commit with a split trailer. For a rejoin it takes the second parent, the split commit
 that the rejoin merged, as if it were a squash.
@@ -117,28 +173,82 @@ that the rejoin merged, as if it were a squash.
 changes the prefix becomes a commit whose tree is the tree of the prefix. Commits that don't change
 it are skipped by mapping them to their parent's split commit.
 
+It runs in two phases. First it walks the history, and splits the commits that no earlier split did:
+
 ```mermaid
 flowchart LR
-    A["commit to split"] --> B["cache setup"]
-    B --> C["--onto: map its<br>commits to themselves"]
-    C --> D["find existing splits:<br>cache them, exclude<br>history before"]
-    D --> E["rev-list --topo-order<br>--reverse --parents"]
-    E --> F["process each commit"] --> G["latest_new"]
-    G --> H{"--rejoin?"}
-    H -- yes --> I["add or merge it back<br>rejoin message"]
-    H -- no --> J
-    I --> J{"--branch?"} -- yes --> K["update-ref,<br>only fast-forward"]
-    J --> L["print latest_new"]
-    K --> L
+    A["commit<br>to split"] --> C["--onto: map its<br>commits to<br>themselves"]
+    C --> D["find existing<br>splits"] --> B["load the cache,<br>exclude its tips"]
+    B --> E["rev-list"] --> F["process<br>each commit"]
+```
+
+Then it takes the split commit of the commit, and finishes:
+
+```mermaid
+flowchart LR
+    G["split commit;<br>save the cache"] --> H{"--rejoin?"}
+    H -- yes --> I["add or merge<br>it back"] --> J
+    H -- no --> J{"--branch?"}
+    J -- yes --> K["update-ref,<br>fast-forward"] --> L["print it"]
+    J -- no --> L
 ```
 
 ### The cache
 
-The mapping from main commits to split commits lives in files of `$GIT_DIR/subtree-cache/<pid>/`:
-one file per commit, holding its split commit, plus `latest_old` and `latest_new` (the last main
-commit split, and its split commit) and `notree/<commit>` for commits without the prefix. Within a
-run, `split_trees` also keeps the trees of the split commits in memory, so that git is asked only for
+Each split commit depends only on its commit and the split commits of its parents. A mapping from
+main commits to split commits, once made, is therefore valid for every later split with the same
+options: it is keyed by commit hashes, which change when the history does. `split` keeps it in
+memory (`split_cache`, and `split_notree` for commits without the prefix), and saves it for the next
+split in `$GIT_DIR/subtree-cache/<options>-<mappings>/`:
+
+| File | Content |
+|---|---|
+| `map` | `<commit> <split commit>`, one per line |
+| `notree` | commits without the prefix |
+| `tips` | the commits split so far that others don't contain, and that a branch or tag does |
+
+The name holds two hashes of what changes the result: one of the prefix, `--annotate`, `-S`, `--onto`
+and `--ignore-joins`, and one of the mappings from trailers in the history (see below). Other options
+use another cache, and so does a history with another rejoin. Each subtree has its own caches. A ref
+`refs/subtree-cache/<name>` keeps the last split commit from git's gc.
+
+The cache follows git's own retention:
+
+- When it loads, one `git cat-file --batch-check` drops the entries whose commit or split commit git
+  pruned. That includes the commits a rebase replaced, once their reflog expires; their parents, if
+  missing, are split again.
+- When it saves, `git merge-base --independent` drops tips in the history of other tips, and
+  `git for-each-ref --contains` those on no branch, tag or remote branch.
+- After it saves, it removes caches with their refs: of the same options, all but the 3 newest others,
+  as each rejoin or squash merge starts a new one; and any cache unused for 90 days, also the
+  `subtree-cache/<pid>` directories that the original script left.
+
+```mermaid
+flowchart LR
+    A["trailers,<br>options"] --> K["key"] --> L["load map,<br>notree, tips"]
+    L --> V["drop entries<br>that git pruned"] --> R["rev-list rev<br>^tips ^boundaries"]
+    R --> P["process only<br>new commits"] --> S["save map, notree,<br>tips + rev; ref"]
+    S --> X["prune old<br>caches"]
+```
+
+Within a split, `split_trees` keeps the trees of the split commits, so that git is asked only for
 the trees of other commits.
+
+A split then lists only the commits since the tips of earlier splits, and takes the split commits of
+their parents from the cache, as a full split would make them: the same commits, without `--rejoin`
+and without new commits in the main history. After a rebase, the rewritten commits are new commits,
+which split processes; the commits they rewrote stay in the cache unused. A fresh clone has no cache,
+and its first split is a full one. `--no-cache` removes the cache of the options and splits all.
+
+```mermaid
+gitGraph
+    commit id: "c1"
+    commit id: "c2" tag: "tip of split 1"
+    commit id: "c3"
+    commit id: "c4" tag: "split 2"
+```
+
+Here split 2 processes only `c3` and `c4`, and builds their split commits on the cached one of `c2`.
 
 `gst.__find_existing_splits` fills the cache from the trailers of earlier runs before the walk:
 
@@ -183,14 +293,48 @@ before the message), so splitting the same history again gives the same commits.
 
 ```mermaid
 gitGraph
-    commit id: "Add 'lib/'"
+    branch subtree
+    checkout main
+    commit id: "m1"
+    checkout subtree
+    commit id: "s1"
+    commit id: "s2"
+    checkout main
+    merge subtree id: "Add 'lib/'"
     commit id: "change lib"
     commit id: "change main"
     commit id: "change lib 2"
+    checkout subtree
+    commit id: "change lib (split)"
+    commit id: "change lib 2 (split)"
 ```
 
-becomes, in the split history, `s1, s2, change lib, change lib 2`: the add maps to the subtree commit
-it added, `change main` maps to its parent's split commit, and the others are copied.
+Splitting `change lib 2` gives the subtree history `s1, s2, change lib, change lib 2`: the add maps
+to the subtree commit it added, `change main` maps to its parent's split commit, and the others are
+copied.
+
+### --onto
+
+`--onto=<commit>` is for a subtree that came in without `add`, e.g. with `git merge -s subtree` or
+`git read-tree --prefix`: its commits are in the history, but no trailer says so. `split` maps the
+commits of `--onto` to themselves, so the merge reuses `s2`, which has the same tree, and the split
+history continues the subtree's. Without it, `s1` and `s2` have no prefix and map to nothing, and the
+split history starts over, with a copy of the merge as its root.
+
+```mermaid
+gitGraph
+    branch subtree
+    checkout main
+    commit id: "m1"
+    checkout subtree
+    commit id: "s1"
+    commit id: "s2" tag: "--onto"
+    checkout main
+    merge subtree id: "merge -s subtree"
+    commit id: "change lib"
+    checkout subtree
+    commit id: "change lib (split)"
+```
 
 ### Rejoin
 
@@ -199,8 +343,10 @@ so that the next split starts from there. It is an add the first time (no squash
 
 ```mermaid
 gitGraph
-    commit id: "m1"
     branch subtree
+    checkout main
+    commit id: "m1"
+    checkout subtree
     commit id: "s1"
     checkout main
     merge subtree id: "Add 'lib/'"
@@ -214,11 +360,30 @@ gitGraph
 ## push
 
 `push <repository> [+][<commit>:]<branch>` splits the commit (HEAD by default) and pushes the result:
-`git push <repository> <split>:refs/heads/<branch>`.
+`git push <repository> <split>:refs/heads/<branch>`. The remote branch must be an ancestor of the
+split commit, unless the refspec starts with `+`; with the cache, a push splits only the commits
+since the last one.
+
+```mermaid
+gitGraph
+    branch subtree
+    checkout main
+    commit id: "m1"
+    checkout subtree
+    commit id: "s1"
+    commit id: "s2" tag: "remote lib, before"
+    checkout main
+    merge subtree id: "Add 'lib/'"
+    commit id: "change lib"
+    commit id: "change main"
+    checkout subtree
+    commit id: "change lib (split)" tag: "remote lib, after"
+```
 
 ## Kept from the original
 
 For identical behavior, these stay as the original has them: `read` without `-r` (a backslash in a
-commit message escapes the next character), the word splitting of `-S<key>` and `--onto`, the cache
-directory that is never removed, and the errors of `gst.__find_latest_squash` in a rejoin, which stop
-only its subshell.
+commit message escapes the next character), the word splitting of `-S<key>` and `--onto`, and the
+errors of `gst.__find_latest_squash` in a rejoin, which stop only its subshell. The cache directory
+of the original was one per run (`subtree-cache/<pid>`) and never removed; this one is reused, and
+pruned.
