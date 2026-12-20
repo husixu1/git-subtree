@@ -35,12 +35,12 @@ gst.__check_installation() {
 
 # Log =========================================================================
 
-gst.inf() { [[ -n "$arg_quiet" ]] || printf '%s\n' "$*"; }
+gst.inf() { [[ -n "$log_quiet" ]] || printf '%s\n' "$*"; }
 gst.wrn() { printf '%s\n' "$*" >&2; }
 gst.err() { printf '%s\n' "$*" >&2; }
 gst.crt() { gst.err "$@" && exit 1; }
 gst.dbg() {
-    [[ -z "$arg_debug" ]] || printf '%*s%s\n' $((indent * 2)) '' "$*" >&2
+    [[ -z "$log_debug" ]] || printf '%*s%s\n' $((indent * 2)) '' "$*" >&2
 }
 
 # Stop if a command fails.
@@ -51,8 +51,8 @@ gst.__assert() { "$@" || gst.crt "fatal: assertion failed: $*"; }
 # a prefix instead, so the progress stays apart from the debug lines.
 # $@: message
 gst.__progress() {
-    [[ -z "$arg_quiet" ]] || return 0
-    [[ -n "$arg_debug" ]] || {
+    [[ -z "$log_quiet" ]] || return 0
+    [[ -n "$log_debug" ]] || {
         printf '%s\r' "$*" >&2
         return 0
     }
@@ -69,11 +69,13 @@ gst.__die_incompatible_opt() {
 
 # Main ========================================================================
 
-# Parse the options and run the command.
-# $@: arguments of `git subtree`
-gst.main() {
-    gst.__check_installation
-    indent=0
+# Let git's parser normalize the arguments, e.g. `-P x` to `--prefix=x`.
+# It prints `set -- <arguments>`, or the usage and an `exit`, for eval.
+# $1: name of the result array holding the normalized arguments
+# ${@:2}: arguments of `git subtree`
+gst.__normalize_args() {
+    local -n __res_ref="$1"
+    shift
     # Describe the usage and options for git rev-parse --parseopt
     local spec='' nl=$'\n'
     spec+="git subtree add   --prefix=<prefix> [-S[=<key-id>]] <commit>$nl"
@@ -104,116 +106,116 @@ gst.main() {
     spec+=" merge commit$nl"
     spec+="S,gpg-sign?key-id   GPG-sign commits. The keyid argument is optional"
     spec+=" and defaults to the committer identity$nl"
-    # Let git's parser normalize the arguments: it prints `set -- <args>`, or
-    # the usage and an `exit`, for eval
     [[ $# -ne 0 ]] || set -- -h
     local set_args=''
     set_args="$(printf '%s\n' "$spec" |
         git rev-parse --parseopt --stuck-long -- "$@" || echo exit $?)"
     eval "$set_args"
-    # shellcheck source=/dev/null
-    source git-sh-setup
-    require_work_tree
+    __res_ref=("$@")
+}
 
-    # Find the command and --rejoin first, for clearer errors below. Note
-    # the options that each command takes.
-    local opt='' allow_split='' allow_addmerge=''
-    arg_split_rejoin=
-    while [[ $# -gt 0 ]]; do
-        opt="$1"
-        shift
+# Read the options and the command from the normalized arguments. Read the cmd
+# and --rejoin first, which decide the options allowed, for clearer errs.
+# $1: Name of the result dict holding the args: the command, rejoin, and the
+#   number of args up to and with the command (count). [quiet, debug, prefix,
+#   branch, onto, ignore_joins, no_cache, annotate, squash, message, gpg_sign]
+# ${@:2}: normalized arguments
+gst.parse_args() {
+    local -n __dic_ref="$1"
+    shift
+    local opt='' allow_split='' allow_addmerge='' rejoin='' count=0
+    for opt in "$@"; do
         case "$opt" in
-        --rejoin) arg_split_rejoin=1 ;;
-        --no-rejoin) arg_split_rejoin= ;;
+        --rejoin) rejoin=1 ;;
+        --no-rejoin) rejoin= ;;
         --) break ;;
         esac
+        count=$((count + 1))
     done
-    arg_command=$1
+    local command="${*:count+2:1}"
     # shellcheck disable=SC2034 # read by gst.__set_option
-    case "$arg_command" in
+    case "$command" in
     add | merge | pull) allow_addmerge=1 ;;
     # With --rejoin, they also add or merge
-    split | push) allow_split=1 && allow_addmerge=$arg_split_rejoin ;;
-    *) gst.crt "fatal: unknown command '$arg_command'" ;;
+    split | push) allow_split=1 && allow_addmerge=$rejoin ;;
+    *) gst.crt "fatal: unknown command '$command'" ;;
     esac
-    # Parse the options again, for real
-    eval "$set_args"
+    __dic_ref=([command]="$command" [rejoin]="$rejoin" [count]=$((count + 2)))
 
     # Set an option, if the command takes it, else stop. Only while parsing.
     # $1: commands that take it: split, addmerge, or all
-    # $2 (optional): name of the variable of the option
+    # $2 (optional): key of the option
     # $3 (optional): its value
     gst.__set_option() {
         local allowed="allow_$1"
         [[ "$1" == all || -n "${!allowed}" ]] ||
-            gst.__die_incompatible_opt "$opt" "$arg_command"
-        [[ -z "$2" ]] || printf -v "$2" '%s' "$3"
+            gst.__die_incompatible_opt "$opt" "$command"
+        [[ -z "$2" ]] || __dic_ref["$2"]="$3"
     }
-
-    arg_quiet=
-    arg_debug=
-    arg_prefix=
-    arg_split_branch=
-    arg_split_onto=
-    arg_split_ignore_joins=
-    arg_split_no_cache=
-    arg_split_annotate=
-    arg_addmerge_squash=
-    arg_addmerge_message=
-    arg_gpg_sign=
-    while [[ $# -gt 0 ]]; do
-        opt="$1"
-        shift
+    for opt in "${@:1:count}"; do
         case "$opt" in
-        --quiet) gst.__set_option all arg_quiet 1 ;;
-        --debug) gst.__set_option all arg_debug 1 ;;
-        --prefix=*) gst.__set_option all arg_prefix "${opt#*=}" ;;
-        --no-prefix) gst.__set_option all arg_prefix ;;
-        --annotate=*) gst.__set_option split arg_split_annotate "${opt#*=}" ;;
-        --no-annotate) gst.__set_option split arg_split_annotate ;;
-        --branch=*) gst.__set_option split arg_split_branch "${opt#*=}" ;;
-        --onto=*) gst.__set_option split arg_split_onto "${opt#*=}" ;;
-        --no-onto) gst.__set_option split arg_split_onto ;;
+        --quiet) gst.__set_option all quiet 1 ;;
+        --debug) gst.__set_option all debug 1 ;;
+        --prefix=*) gst.__set_option all prefix "${opt#*=}" ;;
+        --no-prefix) gst.__set_option all prefix ;;
+        --annotate=*) gst.__set_option split annotate "${opt#*=}" ;;
+        --no-annotate) gst.__set_option split annotate ;;
+        --branch=*) gst.__set_option split branch "${opt#*=}" ;;
+        --onto=*) gst.__set_option split onto "${opt#*=}" ;;
+        --no-onto) gst.__set_option split onto ;;
         --rejoin | --no-rejoin) gst.__set_option split ;;
-        --ignore-joins) gst.__set_option split arg_split_ignore_joins 1 ;;
-        --no-ignore-joins) gst.__set_option split arg_split_ignore_joins ;;
-        --cache) gst.__set_option split arg_split_no_cache ;;
-        --no-cache) gst.__set_option split arg_split_no_cache 1 ;;
-        --message=*)
-            gst.__set_option addmerge arg_addmerge_message "${opt#*=}"
-            ;;
-        --squash) gst.__set_option addmerge arg_addmerge_squash 1 ;;
-        --no-squash) gst.__set_option addmerge arg_addmerge_squash ;;
+        --ignore-joins) gst.__set_option split ignore_joins 1 ;;
+        --no-ignore-joins) gst.__set_option split ignore_joins ;;
+        --cache) gst.__set_option split no_cache ;;
+        --no-cache) gst.__set_option split no_cache 1 ;;
+        --message=*) gst.__set_option addmerge message "${opt#*=}" ;;
+        --squash) gst.__set_option addmerge squash 1 ;;
+        --no-squash) gst.__set_option addmerge squash ;;
         --gpg-sign=* | --gpg-sign | --no-gpg-sign)
-            gst.__set_option all arg_gpg_sign "$opt"
+            gst.__set_option all gpg_sign "$opt"
             ;;
-        --) break ;;
         *) gst.crt "fatal: unexpected option: $opt" ;;
         esac
     done
-    shift
     unset -f gst.__set_option
+}
+
+# Parse the options and run the command.
+# $@: arguments of `git subtree`
+gst.main() {
+    gst.__check_installation
+    indent=0
+    local -a args=()
+    gst.__normalize_args args "$@"
+    # shellcheck source=/dev/null
+    source git-sh-setup
+    require_work_tree
+    local -A opts=()
+    gst.parse_args opts "${args[@]}"
+    log_quiet="${opts[quiet]}"
+    log_debug="${opts[debug]}"
 
     # Check the prefix: split checks it later against the commit
-    [[ -n "$arg_prefix" ]] ||
+    local prefix="${opts[prefix]}"
+    [[ -n "$prefix" ]] ||
         gst.crt "fatal: you must provide the --prefix option."
-    case "$arg_command" in
-    add) [[ ! -e "$arg_prefix" ]] ||
-        gst.crt "fatal: prefix '$arg_prefix' already exists." ;;
+    case "${opts[command]}" in
+    add) [[ ! -e "$prefix" ]] ||
+        gst.crt "fatal: prefix '$prefix' already exists." ;;
     split) ;;
-    *) [[ -e "$arg_prefix" ]] ||
-        gst.crt "fatal: '$arg_prefix' does not exist; use 'git subtree add'" ;;
+    *) [[ -e "$prefix" ]] ||
+        gst.crt "fatal: '$prefix' does not exist; use 'git subtree add'" ;;
     esac
 
     # Drop a slash at the end of the prefix
-    dir="$(dirname "$arg_prefix/.")"
-    gst.dbg "command: {$arg_command}"
-    gst.dbg "quiet: {$arg_quiet}"
-    gst.dbg "dir: {$dir}"
-    gst.dbg "opts: {$*}"
-    gst.dbg "gpg-sign: {$arg_gpg_sign}"
+    opts[dir]="$(dirname "$prefix/.")"
+    gst.dbg "command: {${opts[command]}}"
+    gst.dbg "quiet: {${opts[quiet]}}"
+    gst.dbg "dir: {${opts[dir]}}"
+    gst.dbg "opts: {${args[*]:opts[count]}}"
+    gst.dbg "gpg-sign: {${opts[gpg_sign]}}"
     gst.dbg
-    "gst.$arg_command" "$@"
+    "gst.${opts[command]}" opts "${args[@]:opts[count]}"
 }
 
 # Helpers =====================================================================
@@ -227,17 +229,19 @@ gst.main() {
 
 # Find the directory of the cache for the options of this split and the
 # mappings that it holds already, from --onto and the trailers in history.
-# $1: name of the result variable holding the directory
+# $1: name of the options dict
+# $2: name of the result variable holding the directory
 gst.__cache_dir() {
-    local -n __res_ref="$1"
+    local -n __opts_ref="$1" __res_ref="$2"
     local key='' entries='' onto='' oldrev=''
     # shellcheck disable=SC2086 # split the option like the original
-    [[ -z "$arg_split_onto" ]] || onto=$(git rev-parse $arg_split_onto)
+    [[ -z "${__opts_ref[onto]}" ]] || onto=$(git rev-parse ${__opts_ref[onto]})
     for oldrev in "${!split_cache[@]}"; do
         entries+="$oldrev ${split_cache[$oldrev]}"$'\n'
     done
-    key=$(printf '%s\n' 1 "$dir" "$arg_split_annotate" "$arg_gpg_sign" \
-        "$onto" "$arg_split_ignore_joins" "$(sort <<<"$entries")" |
+    key=$(printf '%s\n' 1 "${__opts_ref[dir]}" "${__opts_ref[annotate]}" \
+        "${__opts_ref[gpg_sign]}" "$onto" "${__opts_ref[ignore_joins]}" \
+        "$(sort <<<"$entries")" |
         git hash-object --stdin) || exit $?
     __res_ref="$GIT_DIR/subtree-cache/$key"
 }
@@ -335,15 +339,16 @@ gst.__cache_miss() {
 }
 
 # Process the parents that come later in the history than their child.
-# $@: parents
+# $1: name of the options dict
+# ${@:2}: parents
 gst.__check_parents() {
     local -a missed=()
-    gst.__cache_miss missed "$@"
+    gst.__cache_miss missed "${@:2}"
     local indent=$((indent + 1)) miss=''
     for miss in "${missed[@]}"; do
         [[ -z "${split_notree[$miss]}" ]] || continue
         gst.dbg "incorrect order: $miss"
-        gst.__process_split_commit "$miss" ""
+        gst.__process_split_commit "$1" "$miss" ""
     done
 }
 
@@ -455,19 +460,18 @@ gst.__find_latest_squash() {
 # $1: directory of the subtree
 # $2: commit to look from
 # $3: repository to fetch split commits from, may be empty
-# $4: name of the result array holding the arguments `^<commit>` for
-#     rev-list
+# $4: non-empty to take only adds, for --ignore-joins
+# $5: name of the result array holding the arguments `^<commit>` for rev-list
 gst.__find_existing_splits() {
-    gst.__assert test $# = 4
-    local -n __res_ref="$4"
+    gst.__assert test $# = 5
+    local -n __res_ref="$5"
     __res_ref=()
     gst.dbg "Looking for prior splits..."
     local indent=$((indent + 1))
     local dir="$1" rev="$2" repository="$3"
     # Look only for adds with --ignore-joins
     local grep_format="^git-subtree-dir: $dir/*\$"
-    [[ -z "$arg_split_ignore_joins" ]] ||
-        grep_format="^Add '$dir/' from commit '"
+    [[ -z "$4" ]] || grep_format="^Add '$dir/' from commit '"
     # Read the commits like gst.__find_latest_squash, but all of them
     local sq='' main='' sub='' a='' b='' junk=''
     while read a b junk; do
@@ -490,8 +494,8 @@ gst.__find_existing_splits() {
                 gst.dbg "  Prior: $main -> $sub"
                 gst.__cache_set "$main" "$sub"
                 gst.__cache_set "$sub" "$sub"
-                gst.__try_remove_previous "$main" "$4"
-                gst.__try_remove_previous "$sub" "$4"
+                gst.__try_remove_previous "$main" "$5"
+                gst.__try_remove_previous "$sub" "$5"
             }
             main=
             sub=
@@ -503,18 +507,19 @@ gst.__find_existing_splits() {
 
 # Copy a commit onto another tree, with the author, committer and message of
 # the original.
-# $1: commit
-# $2: tree
-# $3: options for the parents, as ` -p <commit>` each
-# $4: name of the result variable holding the copy
+# $1: name of the options dict
+# $2: commit
+# $3: tree
+# $4: options for the parents, as ` -p <commit>` each
+# $5: name of the result variable holding the copy
 gst.__copy_commit() {
-    gst.__assert test $# = 4
-    local -n __res_ref="$4"
-    gst.dbg copy_commit "{$1}" "{$2}" "{$3}"
-    __res_ref=$(gst.__commit_tree_as "$2" "$3" < <(git log -1 \
-        --no-show-signature \
-        --pretty=format:'%an%n%ae%n%aD%n%cn%n%ce%n%cD%n%B' "$1")) ||
-        gst.crt "fatal: can't copy commit $1"
+    gst.__assert test $# = 5
+    local -n __opts_ref="$1" __res_ref="$5"
+    gst.dbg copy_commit "{$2}" "{$3}" "{$4}"
+    __res_ref=$(gst.__commit_tree_as "$3" "$4" "${__opts_ref[annotate]}" \
+        "${__opts_ref[gpg_sign]}" < <(git log -1 --no-show-signature \
+            --pretty=format:'%an%n%ae%n%aD%n%cn%n%ce%n%cD%n%B' "$2")) ||
+        gst.crt "fatal: can't copy commit $2"
 }
 
 # Commit a tree with the author, committer and message that stdin gives, as
@@ -522,6 +527,8 @@ gst.__copy_commit() {
 # subshell.
 # $1: tree
 # $2: options for the parents, as ` -p <commit>` each
+# $3: annotation, put before the message
+# $4: option to sign the commit, may be empty
 gst.__commit_tree_as() (
     read GIT_AUTHOR_NAME
     read GIT_AUTHOR_EMAIL
@@ -534,9 +541,9 @@ gst.__commit_tree_as() (
     # The rest of stdin is the message, after the annotation
     # shellcheck disable=SC2086 # split the option like the original
     {
-        printf '%s' "$arg_split_annotate"
+        printf '%s' "$3"
         cat
-    } | git commit-tree $arg_gpg_sign "$1" $2
+    } | git commit-tree $4 "$1" $2
 )
 
 # Print the message of a commit that adds the subtree. A rejoin message has
@@ -544,13 +551,14 @@ gst.__commit_tree_as() (
 # $1: directory of the subtree
 # $2: commit of the main history
 # $3: commit of the subtree
+# $4: message, may be empty for the default
+# $5: non-empty for the add of a rejoin
 gst.__add_msg() {
-    gst.__assert test $# = 3
-    local dir="$1" latest_old="$2" latest_new="$3"
-    local commit_message="$arg_addmerge_message"
+    gst.__assert test $# = 5
+    local dir="$1" latest_old="$2" latest_new="$3" commit_message="$4"
     [[ -n "$commit_message" ]] ||
         commit_message="Add '$dir/' from commit '$latest_new'"
-    [[ -z "$arg_split_rejoin" ]] || {
+    [[ -z "$5" ]] || {
         printf '%s\n' "$commit_message"
         return
     }
@@ -561,10 +569,11 @@ gst.__add_msg() {
 # Print the message of a squashed add.
 # $1: commit
 # $2: directory of the subtree
+# $3: message, may be empty for the default
 gst.__add_squashed_msg() {
-    gst.__assert test $# = 2
-    [[ -z "$arg_addmerge_message" ]] || {
-        printf '%s\n' "$arg_addmerge_message"
+    gst.__assert test $# = 3
+    [[ -z "$3" ]] || {
+        printf '%s\n' "$3"
         return
     }
     printf '%s\n' "Merge commit '$1' as '$2'"
@@ -574,10 +583,10 @@ gst.__add_squashed_msg() {
 # $1: directory of the subtree
 # $2: commit of the main history
 # $3: split commit
+# $4: message, may be empty for the default
 gst.__rejoin_msg() {
-    gst.__assert test $# = 3
-    local dir="$1" latest_old="$2" latest_new="$3"
-    local commit_message="$arg_addmerge_message"
+    gst.__assert test $# = 4
+    local dir="$1" latest_old="$2" latest_new="$3" commit_message="$4"
     [[ -n "$commit_message" ]] ||
         commit_message="Split '$dir/' into commit '$latest_new'"
     printf '%s\n' "$commit_message" '' "git-subtree-dir: $dir" \
@@ -648,40 +657,43 @@ gst.__subtree_for_commit() {
 
 # Commit a squash of the subtree at a commit, after the last squash if any,
 # and print it.
-# $1: last squash commit, may be empty
-# $2: subtree commit of the last squash, may be empty
-# $3: new subtree commit
+# $1: directory of the subtree
+# $2: option to sign the commit, may be empty
+# $3: last squash commit, may be empty
+# $4: subtree commit of the last squash, may be empty
+# $5: new subtree commit
 gst.__new_squash_commit() {
-    gst.__assert test $# = 3
-    local old="$1" oldsub="$2" newsub="$3" tree=''
+    gst.__assert test $# = 5
+    local dir="$1" old="$3" oldsub="$4" newsub="$5" tree=''
     gst.__toptree_for_commit "$newsub" tree
     # shellcheck disable=SC2086 # split the option like the original
     [[ -z "$old" ]] || {
         gst.__squash_msg "$dir" "$oldsub" "$newsub" |
-            git commit-tree $arg_gpg_sign "$tree" -p "$old" || exit $?
+            git commit-tree $2 "$tree" -p "$old" || exit $?
         return
     }
     # shellcheck disable=SC2086 # split the option like the original
     gst.__squash_msg "$dir" "" "$newsub" |
-        git commit-tree $arg_gpg_sign "$tree" || exit $?
+        git commit-tree $2 "$tree" || exit $?
 }
 
 # Get the split commit of a commit: an identical parent, unless history
 # along another parent must be kept, else a copy on the new parents.
-# $1: commit
-# $2: tree of the subtree in it
-# $3: split commits of its parents, separated by blanks
-# $4: name of the result variable holding the split commit
+# $1: name of the options dict
+# $2: commit
+# $3: tree of the subtree in it
+# $4: split commits of its parents, separated by blanks
+# $5: name of the result variable holding the split commit
 gst.__copy_or_skip() {
-    gst.__assert test $# = 4
-    local -n __res_ref="$4"
-    gst.__assert test -n "$2"
+    gst.__assert test $# = 5
+    local -n __res_ref="$5"
+    gst.__assert test -n "$3"
 
     # Find a parent with the same tree, and the parent options of the copy
     local parent='' ptree='' identical='' nonidentical='' copycommit=''
     local mergebase='' gp='' is_new='' p=''
     # shellcheck disable=SC2206 # split the list like the original
-    local -a newparent_list=($3)
+    local -a newparent_list=($4)
     local -a gotparents=()
     for parent in "${newparent_list[@]}"; do
         # Ask git only for the trees of commits this run didn't split
@@ -690,7 +702,7 @@ gst.__copy_or_skip() {
         [[ -n "$ptree" ]] || continue
         # An identical parent could be used in place of this commit. With
         # two, check whether one is an ancestor of the other, else copy.
-        [[ "$ptree" != "$2" ]] || {
+        [[ "$ptree" != "$3" ]] || {
             [[ -n "$identical" ]] || identical="$parent"
             [[ "$identical" == "$parent" ]] || {
                 mergebase=$(git merge-base "$identical" "$parent")
@@ -699,7 +711,7 @@ gst.__copy_or_skip() {
                     copycommit=1
             }
         }
-        [[ "$ptree" == "$2" ]] || nonidentical="$parent"
+        [[ "$ptree" == "$3" ]] || nonidentical="$parent"
 
         # Sometimes both old parents map to the same new one: take it once
         is_new=1
@@ -725,7 +737,7 @@ gst.__copy_or_skip() {
         __res_ref="$identical"
         return
     }
-    gst.__copy_commit "$1" "$2" "$p" "$4"
+    gst.__copy_commit "$1" "$2" "$3" "$p" "$5"
 }
 
 # Stop if the working tree or the index has changes.
@@ -746,12 +758,14 @@ gst.__ensure_valid_ref_format() {
 }
 
 # Split a commit, after the parents it needs, and cache the result.
-# $1: commit
-# $2: its parents from rev-list, separated by blanks. Commits processed out
+# $1: name of the options dict
+# $2: commit
+# $3: its parents from rev-list, separated by blanks. Commits processed out
 #     of order read them from the repository.
 gst.__process_split_commit() {
-    gst.__assert test $# = 2
-    local rev="$1" parents="$2"
+    gst.__assert test $# = 3
+    local -n __opts_ref="$1"
+    local rev="$2" parents="$3"
     # Count the commits that rev-list gave and those it gave too late
     [[ $indent -ne 0 ]] || revcount=$((revcount + 1))
     [[ $indent -eq 0 ]] || {
@@ -776,7 +790,7 @@ gst.__process_split_commit() {
     # shellcheck disable=SC2206 # split the list like the original
     local -a parent_list=($parents)
     local -a newparent_list=()
-    gst.__check_parents "${parent_list[@]}"
+    gst.__check_parents "$1" "${parent_list[@]}"
     gst.__cache_get newparent_list "${parent_list[@]}"
     # Join them with newlines, like the original
     local newparents=''
@@ -786,7 +800,7 @@ gst.__process_split_commit() {
 
     # A commit without the subtree: is it a mainline one? Does it matter?
     local tree=''
-    gst.__subtree_for_commit "$rev" "$dir" tree
+    gst.__subtree_for_commit "$rev" "${__opts_ref[dir]}" tree
     gst.dbg "tree is: $tree"
     [[ -n "$tree" ]] || {
         gst.__set_notree "$rev"
@@ -795,7 +809,7 @@ gst.__process_split_commit() {
     }
 
     local newrev=''
-    gst.__copy_or_skip "$rev" "$tree" "$newparents" newrev
+    gst.__copy_or_skip "$1" "$rev" "$tree" "$newparents" newrev
     gst.dbg "newrev is: $newrev"
     split_trees["$newrev"]="$tree"
     gst.__cache_set "$rev" "$newrev"
@@ -806,9 +820,12 @@ gst.__process_split_commit() {
 # Commands ====================================================================
 
 # Add a commit, or a ref of a repository, as the subtree.
-# $1: commit, or repository
-# $2 (optional): ref of the repository
+# $1: name of the options dict
+# $2: commit, or repository
+# $3 (optional): ref of the repository
 gst.add() {
+    local -n __opts_ref="$1"
+    shift
     gst.__ensure_clean
     [[ $# -eq 1 || $# -eq 2 ]] || {
         gst.inf >&2 "fatal: parameters were '$*'"
@@ -818,35 +835,38 @@ gst.add() {
     [[ $# -ne 1 ]] || {
         git rev-parse -q --verify "$1^{commit}" >/dev/null ||
             gst.crt "fatal: '$1' does not refer to a commit"
-        gst.__add_commit "$@"
+        gst.__add_commit "${!__opts_ref}" "$1"
         return
     }
     # Option 1: add a remote repository (gst add <remote> <ref>)
     gst.__ensure_valid_ref_format "$2"
-    gst.__add_repository "$@"
+    gst.__add_repository "${!__opts_ref}" "$@"
 }
 
 # Fetch a ref of a repository and add it as the subtree.
-# $1: repository
-# $2: ref
+# $1: name of the options dict
+# $2: repository
+# $3: ref
 gst.__add_repository() {
-    gst.__assert test $# = 2
-    printf '%s\n' "git fetch $*"
-    git fetch "$@" || exit $?
-    gst.__add_commit FETCH_HEAD
+    gst.__assert test $# = 3
+    printf '%s\n' "git fetch ${*:2}"
+    git fetch "${@:2}" || exit $?
+    gst.__add_commit "$1" FETCH_HEAD
 }
 
 # Add a commit as the subtree, merged or squashed.
-# $1: commit, checked by gst.add
+# $1: name of the options dict
+# $2: commit, checked by gst.add
 gst.__add_commit() {
-    gst.__assert test $# = 1
-    local rev=''
-    rev=$(git rev-parse --verify "$1^{commit}") || exit $?
+    gst.__assert test $# = 2
+    local -n __opts_ref="$1"
+    local dir="${__opts_ref[dir]}" rev=''
+    rev=$(git rev-parse --verify "$2^{commit}") || exit $?
 
     # Put the subtree into the index, and write the tree of the merge
     gst.dbg "Adding $dir as '$rev'..."
     # Read the tree only for a genuine add, not the one of a rejoin
-    [[ -n "$arg_split_rejoin" ]] ||
+    [[ -n "${__opts_ref[rejoin]}" ]] ||
         git read-tree --prefix="$dir" "$rev" || exit $?
     git checkout -- "$dir" || exit $?
     local tree=''
@@ -860,30 +880,36 @@ gst.__add_commit() {
 
     # Commit with a squash of the subtree as the second parent, or with the
     # commit itself
-    local commit=''
+    local commit='' gpg_sign="${__opts_ref[gpg_sign]}"
     # shellcheck disable=SC2086 # split the option like the original
-    [[ -z "$arg_addmerge_squash" ]] || {
-        rev=$(gst.__new_squash_commit "" "" "$rev") || exit $?
-        commit=$(gst.__add_squashed_msg "$rev" "$dir" |
-            git commit-tree $arg_gpg_sign "$tree" "${headp[@]}" \
-                -p "$rev") || exit $?
+    [[ -z "${__opts_ref[squash]}" ]] || {
+        rev=$(gst.__new_squash_commit "$dir" "$gpg_sign" "" "" "$rev") ||
+            exit $?
+        commit=$(gst.__add_squashed_msg "$rev" "$dir" "${__opts_ref[message]}" |
+            git commit-tree $gpg_sign "$tree" "${headp[@]}" -p "$rev") ||
+            exit $?
     }
     # shellcheck disable=SC2086 # split the option like the original
-    [[ -n "$arg_addmerge_squash" ]] || {
+    [[ -n "${__opts_ref[squash]}" ]] || {
         local revp=''
         revp=$(peel_committish "$rev") || exit $?
-        commit=$(gst.__add_msg "$dir" "$headrev" "$rev" |
-            git commit-tree $arg_gpg_sign "$tree" "${headp[@]}" \
-                -p "$revp") || exit $?
+        commit=$(gst.__add_msg "$dir" "$headrev" "$rev" \
+            "${__opts_ref[message]}" "${__opts_ref[rejoin]}" |
+            git commit-tree $gpg_sign "$tree" "${headp[@]}" -p "$revp") ||
+            exit $?
     }
     git reset "$commit" || exit $?
     gst.inf >&2 "Added dir '$dir'"
 }
 
 # Split the history of the subtree, and print its last commit.
-# $1 (optional): commit to split, HEAD by default
-# $2 (optional): repository to fetch split commits from
+# $1: name of the options dict
+# $2 (optional): commit to split, HEAD by default
+# $3 (optional): repository to fetch split commits from
 gst.split() {
+    local -n __opts_ref="$1"
+    shift
+    local options="${!__opts_ref}" dir="${__opts_ref[dir]}"
     # Find the commit, and check the prefix in it, not in the working tree
     [[ $# -le 2 ]] || gst.crt "fatal: you must provide exactly one revision," \
         "and optionally a repository.  Got: '$*'"
@@ -895,32 +921,33 @@ gst.split() {
         gst.crt "fatal: '$dir' does not exist; use 'git subtree add'"
     local repository=''
     [[ $# -ne 2 ]] || repository="$2"
-    [[ -z "$arg_split_rejoin" ]] || gst.__ensure_clean
+    [[ -z "${__opts_ref[rejoin]}" ]] || gst.__ensure_clean
 
     gst.dbg "Splitting $dir..."
     local -A split_cache=() split_notree=()
-    # The history of --onto is the subtree already: map its commits to
-    # themselves
-    [[ -z "$arg_split_onto" ]] || {
-        gst.dbg "Reading history for --onto=$arg_split_onto..."
+    # Map its commits to themselves if the history of --onto is the subtree
+    local onto="${__opts_ref[onto]}"
+    [[ -z "$onto" ]] || {
+        gst.dbg "Reading history for --onto=$onto..."
         local onto_rev=''
         # shellcheck disable=SC2086 # split the option like the original
         while read onto_rev; do
             gst.dbg "cache: $onto_rev"
             gst.__cache_set "$onto_rev" "$onto_rev"
-        done < <(git rev-list $arg_split_onto) || exit $?
+        done < <(git rev-list $onto) || exit $?
     }
     # Map the splits of earlier runs, and leave the history before them out
     local -a excludes=()
-    gst.__find_existing_splits "$dir" "$rev" "$repository" excludes
+    gst.__find_existing_splits "$dir" "$rev" "$repository" \
+        "${__opts_ref[ignore_joins]}" excludes
 
     # Load the cache of earlier splits with these options and mappings,
     # unless --no-cache, and leave the commits they split out
     local cachedir=''
     local -a tips=()
-    gst.__cache_dir cachedir
+    gst.__cache_dir "$options" cachedir
     gst.dbg "Using cachedir: $cachedir" >&2
-    [[ -z "$arg_split_no_cache" ]] || rm -rf -- "$cachedir" ||
+    [[ -z "${__opts_ref[no_cache]}" ]] || rm -rf -- "$cachedir" ||
         gst.crt "fatal: can't delete old cachedir: $cachedir"
     gst.__cache_load "$cachedir" tips
     excludes+=("${tips[@]/#/^}")
@@ -933,16 +960,17 @@ gst.split() {
     local revmax=0 revcount=0 createcount=0 extracount=0 line=''
     local commit='' parents=''
     local -a lines=()
-    mapfile -t lines < <(git rev-list --topo-order --reverse --parents \
-        "$rev" "${excludes[@]}")
+    mapfile -t lines < <(git rev-list \
+        --topo-order --reverse --parents "$rev" "${excludes[@]}")
     revmax=${#lines[@]}
     for line in "${lines[@]}"; do
         read commit parents <<<"$line"
-        gst.__process_split_commit "$commit" "$parents"
+        gst.__process_split_commit "$options" "$commit" "$parents"
     done || exit $?
     # Split the commit itself if an earlier split left it out
     [[ -n "${split_cache[$rev]}" || -n "${split_notree[$rev]}" ]] ||
-        gst.__process_split_commit "$rev" "$(git rev-parse "$rev^@")"
+        gst.__process_split_commit "$options" "$rev" \
+            "$(git rev-parse "$rev^@")"
 
     # Take the split commit of the commit, which the last one processed
     # has, unless the cache had it
@@ -953,39 +981,44 @@ gst.split() {
     [[ -n "$latest_new" ]] || gst.crt "fatal: no new revisions were found"
     gst.__cache_save "$cachedir" "$rev" "$latest_new" "${tips[@]}"
 
-    # Merge the split history back, as an add the first time
-    [[ -z "$arg_split_rejoin" ]] || {
+    # Merge the split history back, as an add the first time, with the
+    # message of a rejoin
+    [[ -z "${__opts_ref[rejoin]}" ]] || {
         gst.dbg "Merging split branch into HEAD..."
-        arg_addmerge_message="$(gst.__rejoin_msg "$dir" "$latest_old" \
-            "$latest_new")" || exit $?
+        __opts_ref[message]="$(gst.__rejoin_msg "$dir" "$latest_old" \
+            "$latest_new" "${__opts_ref[message]}")" || exit $?
         # Run it in a subshell like the original: its errors only stop it
         local squash=''
         squash="$(gst.__find_latest_squash "$dir")"
-        [[ -n "$squash" ]] || gst.add "$latest_new" >&2 || exit $?
-        [[ -z "$squash" ]] || gst.merge "$latest_new" >&2 || exit $?
+        [[ -n "$squash" ]] || gst.add "$options" "$latest_new" >&2 || exit $?
+        [[ -z "$squash" ]] || gst.merge "$options" "$latest_new" >&2 ||
+            exit $?
     }
     # Create or move the branch, only along its own history
-    [[ -z "$arg_split_branch" ]] || {
+    local branch="${__opts_ref[branch]}"
+    [[ -z "$branch" ]] || {
         local action='Created'
-        ! gst.__rev_exists "refs/heads/$arg_split_branch" || {
-            git merge-base --is-ancestor "$arg_split_branch" \
-                "$latest_new" ||
-                gst.crt "fatal: branch '$arg_split_branch' is not an" \
-                    "ancestor of commit '$latest_new'."
+        ! gst.__rev_exists "refs/heads/$branch" || {
+            git merge-base --is-ancestor "$branch" "$latest_new" ||
+                gst.crt "fatal: branch '$branch' is not an ancestor of" \
+                    "commit '$latest_new'."
             action='Updated'
         }
-        git update-ref -m 'subtree split' \
-            "refs/heads/$arg_split_branch" "$latest_new" || exit $?
-        gst.inf >&2 "$action branch '$arg_split_branch'"
+        git update-ref -m 'subtree split' "refs/heads/$branch" \
+            "$latest_new" || exit $?
+        gst.inf >&2 "$action branch '$branch'"
     }
     printf '%s\n' "$latest_new"
     exit 0
 }
 
 # Merge a commit into the subtree, squashed if asked to.
-# $1: commit
-# $2 (optional): repository to fetch split commits from
+# $1: name of the options dict
+# $2: commit
+# $3 (optional): repository to fetch split commits from
 gst.merge() {
+    local -n __opts_ref="$1"
+    shift
     [[ $# -ge 1 && $# -le 2 ]] || gst.crt "fatal: you must provide exactly" \
         "one revision, and optionally a repository. Got: '$*'"
     local rev='' repository=''
@@ -995,7 +1028,8 @@ gst.merge() {
     gst.__ensure_clean
 
     # Squash the new commits after the last squash, and merge that instead
-    [[ -z "$arg_addmerge_squash" ]] || {
+    local dir="${__opts_ref[dir]}" gpg_sign="${__opts_ref[gpg_sign]}"
+    [[ -z "${__opts_ref[squash]}" ]] || {
         local first_split='' old='' sub='' new=''
         first_split="$(gst.__find_latest_squash "$dir" "$repository")" ||
             exit $?
@@ -1006,42 +1040,47 @@ gst.merge() {
             gst.inf >&2 "Subtree is already at commit $rev."
             exit 0
         }
-        new=$(gst.__new_squash_commit "$old" "$sub" "$rev") || exit $?
+        new=$(gst.__new_squash_commit "$dir" "$gpg_sign" "$old" "$sub" \
+            "$rev") || exit $?
         gst.dbg "New squash commit: $new"
         rev="$new"
     }
 
     # shellcheck disable=SC2086 # split the option like the original
-    [[ -z "$arg_addmerge_message" ]] || {
-        git merge --no-ff -Xsubtree="$arg_prefix" \
-            --message="$arg_addmerge_message" $arg_gpg_sign "$rev"
+    [[ -z "${__opts_ref[message]}" ]] || {
+        git merge --no-ff -Xsubtree="${__opts_ref[prefix]}" \
+            --message="${__opts_ref[message]}" $gpg_sign "$rev"
         return
     }
     # shellcheck disable=SC2086 # split the option like the original
-    git merge --no-ff -Xsubtree="$arg_prefix" $arg_gpg_sign "$rev"
+    git merge --no-ff -Xsubtree="${__opts_ref[prefix]}" $gpg_sign "$rev"
 }
 
 # Fetch a ref of a repository and merge it into the subtree.
-# $1: repository
-# $2: ref
+# $1: name of the options dict
+# $2: repository
+# $3: ref
 gst.pull() {
-    [[ $# -eq 2 ]] || gst.crt "fatal: you must provide <repository> <ref>"
-    local repository="$1" ref="$2"
+    [[ $# -eq 3 ]] || gst.crt "fatal: you must provide <repository> <ref>"
+    local repository="$2" ref="$3"
     gst.__ensure_clean
     gst.__ensure_valid_ref_format "$ref"
     git fetch "$repository" "$ref" || exit $?
-    gst.merge FETCH_HEAD "$repository"
+    gst.merge "$1" FETCH_HEAD "$repository"
 }
 
 # Split the subtree of a commit and push it to a branch of a repository.
-# $1: repository
-# $2: refspec, as [+][<commit>:]<branch>, the commit HEAD by default
+# $1: name of the options dict
+# $2: repository
+# $3: refspec, as [+][<commit>:]<branch>, the commit HEAD by default
 gst.push() {
-    [[ $# -eq 2 ]] ||
+    local -n __opts_ref="$1"
+    [[ $# -eq 3 ]] ||
         gst.crt "fatal: you must provide <repository> <refspec>"
+    local dir="${__opts_ref[dir]}"
     [[ -e "$dir" ]] ||
         gst.crt "fatal: '$dir' must already exist. Try 'git subtree add'."
-    local repository="$1" refspec="${2#+}" remoteref=''
+    local repository="$2" refspec="${3#+}" remoteref=''
     local localrevname_presplit=HEAD localrev_presplit='' localrev=''
     # Take the commit before `:` in the refspec, HEAD without one
     remoteref="${refspec#*:}"
@@ -1053,7 +1092,8 @@ gst.push() {
         gst.crt "fatal: '$localrevname_presplit' does not refer to a commit"
 
     printf '%s\n' "git push using:  $repository $refspec"
-    localrev=$(gst.split "$localrev_presplit" "$repository") || gst.crt
+    localrev=$(gst.split "$1" "$localrev_presplit" "$repository") ||
+        gst.crt
     git push "$repository" "$localrev":"refs/heads/$remoteref"
 }
 
