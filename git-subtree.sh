@@ -315,7 +315,9 @@ gst.__cache_load() {
 }
 
 # Save the cache for the next split, with the commit split now as a tip, and
-# keep its split commit from git's gc with a ref. Keep only the tips that
+# keep its split commit from git's gc in the reflog of a ref, which points to
+# the empty tree: `git log --all` then doesn't show the split history, and the
+# entries expire after gc.reflogExpireUnreachable. Keep only the tips that
 # exclude more: not those in the history of others, nor those on no branch.
 # $1: directory of the cache
 # $2: commit split now
@@ -348,8 +350,10 @@ gst.__cache_save() {
     mv -f "$1/tips.$$" "$1/tips" || gst.crt "fatal: can't write the cache: $1"
     printf '%s\n' "$4" >"$1/prefix" ||
         gst.crt "fatal: can't write the cache: $1"
-    git update-ref -m 'subtree split cache' \
-        "refs/subtree-cache/${1##*/}" "$3" || exit $?
+    local ref="refs/subtree-cache/${1##*/}" empty_tree=''
+    empty_tree=$(git hash-object -t tree -w --stdin </dev/null) || exit $?
+    git update-ref --create-reflog -m 'subtree split' "$ref" "$3" || exit $?
+    git update-ref -m 'subtree split' "$ref" "$empty_tree" || exit $?
 }
 
 # Remove the caches that others replaced, with their refs: of the same
@@ -1549,8 +1553,8 @@ gst.unpack() {
     gst.__restore_virtual_parents virtual
 }
 
-# Remove the caches of split, of one subtree or all, with the refs that keep
-# their split commits from gc, and that `git log --all` shows.
+# Remove the caches of split, of one subtree or all, with the refs whose
+# reflogs keep their split commits from gc.
 # $1: name of the options dict
 gst.drop_cache() {
     local -n __opts_ref="$1"

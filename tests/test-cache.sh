@@ -113,7 +113,7 @@ test_cache_per_options() {
     assert "__test.check_same_as_full"
 } >&"$_OUT" 2>&1
 
-# Rebuild the cache with --no-cache, and keep the split commit with a ref
+# Rebuild the cache with --no-cache, and keep the split commit in a reflog
 test_no_cache() {
     local split=''
     __test.create_history repo 10 || fail
@@ -121,8 +121,25 @@ test_no_cache() {
     split="$(__test.split)" || fail
     assert_equals 10 "$(__test.count_processed --no-cache)"
     assert_equals 0 "$(__test.count_processed)"
-    assert_equals "$split" \
-        "$(git for-each-ref --format='%(objectname)' refs/subtree-cache)"
+    assert_equals "$split" "$(git rev-parse \
+        "$(git for-each-ref --format='%(refname)' refs/subtree-cache)@{1}")"
+} >&"$_OUT" 2>&1
+
+# Keep split commits out of `log --all`, and from gc until their reflog
+# entries expire
+test_reflog_keeps_split_commits() {
+    local split=''
+    __test.create_history repo 5 || fail
+    cd repo || fail
+    split="$(__test.split)" || fail
+    assert_equals "$(git rev-list main)" "$(git rev-list --all)"
+    git gc -q --prune=now || fail
+    assert "git cat-file -e $split"
+    assert_equals 0 "$(__test.count_processed)"
+    git reflog expire --expire-unreachable=now --all || fail
+    git gc -q --prune=now || fail
+    assert_fails "git cat-file -e $split"
+    assert_equals "$split" "$(__test.split)"
 } >&"$_OUT" 2>&1
 
 # Split an older commit after a newer one from the cache
@@ -227,8 +244,8 @@ test_drop_cache() {
     split2="$(git subtree split --prefix=lib2 2>/dev/null)" || fail
     assert_equals 2 "$(git for-each-ref refs/subtree-cache | wc -l)"
     git subtree drop-cache --prefix=lib >/dev/null || fail
-    assert_equals "$split2" \
-        "$(git for-each-ref --format='%(objectname)' refs/subtree-cache)"
+    assert_equals "$split2" "$(git rev-parse \
+        "$(git for-each-ref --format='%(refname)' refs/subtree-cache)@{1}")"
     local -a caches=(.git/subtree-cache/*)
     assert_equals 1 "${#caches[@]}"
     assert_equals lib2 "$(cat "${caches[0]}/prefix")"
