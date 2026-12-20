@@ -87,6 +87,7 @@ gst.__normalize_args() {
     spec+=" <repository> <ref>$nl"
     spec+="git subtree push  --prefix=<prefix> [-S[=<key-id>]]"
     spec+=" <repository> <refspec>$nl"
+    spec+="git subtree unpack [--prefix=<prefix>] [--stdout] [<commit>...]$nl"
     spec+="--$nl"
     spec+="h,help!       show the help$nl"
     spec+="q,quiet!      quiet$nl"
@@ -102,10 +103,14 @@ gst.__normalize_args() {
     spec+=" options for 'add' and 'merge' (also: 'pull', 'split --rejoin',"
     spec+=" and 'push --rejoin')$nl"
     spec+="squash        merge subtree changes as a single commit$nl"
+    spec+="detached      merge without a merge commit (default:"
+    spec+=" subtree.detached)$nl"
     spec+="m,message!=   use the given message as the commit message for the"
     spec+=" merge commit$nl"
     spec+="S,gpg-sign?key-id   GPG-sign commits. The keyid argument is optional"
     spec+=" and defaults to the committer identity$nl"
+    spec+=" options for 'unpack'$nl"
+    spec+="stdout!       print the pack of a detached commit$nl"
     [[ $# -ne 0 ]] || set -- -h
     local set_args=''
     set_args="$(printf '%s\n' "$spec" |
@@ -118,12 +123,14 @@ gst.__normalize_args() {
 # and --rejoin first, which decide the options allowed, for clearer errs.
 # $1: Name of the result dict holding the args: the command, rejoin, and the
 #   number of args up to and with the command (count). [quiet, debug, prefix,
-#   branch, onto, ignore_joins, no_cache, annotate, squash, message, gpg_sign]
+#   branch, onto, ignore_joins, no_cache, annotate, squash, message, gpg_sign,
+#   detached (true, false or empty), stdout]
 # ${@:2}: normalized arguments
 gst.parse_args() {
     local -n __dic_ref="$1"
     shift
-    local opt='' allow_split='' allow_addmerge='' rejoin='' count=0
+    local opt='' allow_split='' allow_addmerge='' allow_unpack='' rejoin=''
+    local count=0
     for opt in "$@"; do
         case "$opt" in
         --rejoin) rejoin=1 ;;
@@ -138,12 +145,13 @@ gst.parse_args() {
     add | merge | pull) allow_addmerge=1 ;;
     # With --rejoin, they also add or merge
     split | push) allow_split=1 && allow_addmerge=$rejoin ;;
+    unpack) allow_unpack=1 ;;
     *) gst.crt "fatal: unknown command '$command'" ;;
     esac
     __dic_ref=([command]="$command" [rejoin]="$rejoin" [count]=$((count + 2)))
 
     # Set an option, if the command takes it, else stop. Only while parsing.
-    # $1: commands that take it: split, addmerge, or all
+    # $1: commands that take it: split, addmerge, unpack, or all
     # $2 (optional): key of the option
     # $3 (optional): its value
     gst.__set_option() {
@@ -171,6 +179,9 @@ gst.parse_args() {
         --message=*) gst.__set_option addmerge message "${opt#*=}" ;;
         --squash) gst.__set_option addmerge squash 1 ;;
         --no-squash) gst.__set_option addmerge squash ;;
+        --detached) gst.__set_option addmerge detached true ;;
+        --no-detached) gst.__set_option addmerge detached false ;;
+        --stdout) gst.__set_option unpack stdout 1 ;;
         --gpg-sign=* | --gpg-sign | --no-gpg-sign)
             gst.__set_option all gpg_sign "$opt"
             ;;
@@ -195,20 +206,34 @@ gst.main() {
     log_quiet="${opts[quiet]}"
     log_debug="${opts[debug]}"
 
-    # Check the prefix: split checks it later against the commit
+    # Check the prefix: split checks it later against the commit, and
+    # unpack doesn't need one
     local prefix="${opts[prefix]}"
-    [[ -n "$prefix" ]] ||
+    [[ -n "$prefix" || "${opts[command]}" == unpack ]] ||
         gst.crt "fatal: you must provide the --prefix option."
     case "${opts[command]}" in
     add) [[ ! -e "$prefix" ]] ||
         gst.crt "fatal: prefix '$prefix' already exists." ;;
-    split) ;;
+    split | unpack) ;;
     *) [[ -e "$prefix" ]] ||
         gst.crt "fatal: '$prefix' does not exist; use 'git subtree add'" ;;
     esac
 
+    # Take --detached from subtree.detached, and refuse what it can't do
+    [[ -n "${opts[detached]}" ]] ||
+        opts[detached]=$(git config --type=bool --default=false \
+            subtree.detached) || exit $?
+    [[ "${opts[detached]}" != true || -z "${opts[squash]}" ]] ||
+        gst.crt "fatal: --squash doesn't work with detached subtrees;" \
+            "use --no-detached."
+    [[ "${opts[detached]}" != true || -z "${opts[rejoin]}" ]] ||
+        gst.crt "fatal: --rejoin doesn't work with detached subtrees;" \
+            "use --no-detached."
+    # Remove the temporary files of any command when the script ends
+    trap 'rm -rf -- "$GIT_DIR/subtree-tmp.$$"' EXIT
+
     # Drop a slash at the end of the prefix
-    opts[dir]="$(dirname "$prefix/.")"
+    [[ -z "$prefix" ]] || opts[dir]="$(dirname "$prefix/.")"
     gst.dbg "command: {${opts[command]}}"
     gst.dbg "quiet: {${opts[quiet]}}"
     gst.dbg "dir: {${opts[dir]}}"
@@ -238,7 +263,7 @@ gst.__cache_dir() {
     local options_key='' entries_key='' entries='' onto='' oldrev=''
     # shellcheck disable=SC2086 # split the option like the original
     [[ -z "${__opts_ref[onto]}" ]] || onto=$(git rev-parse ${__opts_ref[onto]})
-    options_key=$(printf '%s\n' 2 "${__opts_ref[dir]}" \
+    options_key=$(printf '%s\n' 3 "${__opts_ref[dir]}" \
         "${__opts_ref[annotate]}" "${__opts_ref[gpg_sign]}" "$onto" \
         "${__opts_ref[ignore_joins]}" | git hash-object --stdin) || exit $?
     for oldrev in "${!split_cache[@]}"; do
@@ -456,8 +481,8 @@ gst.__find_latest_squash() {
     gst.dbg "Looking for latest squash" \
         "(dir=$dir, repository=$repository)..."
     local indent=$((indent + 1))
-    # Read the commits of the subtree, newest first, between START and END
-    # lines: the commit, then the trailers of its message
+    # Read the commits of the subtree with a split trailer, newest first,
+    # between START and END lines: the commit, then the trailers of its message
     local sq='' main='' sub='' a='' b='' junk=''
     while read a b junk; do
         gst.dbg "$a $b $junk"
@@ -483,7 +508,8 @@ gst.__find_latest_squash() {
             sub=
             ;;
         esac
-    done < <(git log --grep="^git-subtree-dir: $dir/*\$" --no-show-signature \
+    done < <(git log --grep="^git-subtree-dir: $dir/*\$" --all-match \
+        --grep='^[[:blank:]]*git-subtree-split:' --no-show-signature \
         --pretty=format:'START %H%n%s%n%n%b%nEND%n' HEAD) || exit $?
 }
 
@@ -504,7 +530,9 @@ gst.__find_existing_splits() {
     # Look only for adds with --ignore-joins
     local grep_format="^git-subtree-dir: $dir/*\$"
     [[ -z "$4" ]] || grep_format="^Add '$dir/' from commit '"
-    # Read the commits like gst.__find_latest_squash, but all of them
+    # Read the commits like gst.__find_latest_squash, but all of them. Skip
+    # those without a split trailer, which carry nothing here, such as the
+    # large messages of detached commits.
     local sq='' main='' sub='' a='' b='' junk=''
     while read a b junk; do
         case "$a" in
@@ -533,7 +561,8 @@ gst.__find_existing_splits() {
             sub=
             ;;
         esac
-    done < <(git log --grep="$grep_format" --no-show-signature \
+    done < <(git log --grep="$grep_format" --all-match \
+        --grep='^[[:blank:]]*git-subtree-split:' --no-show-signature \
         --pretty=format:'START %H%n%s%n%n%b%nEND%n' "$rev") || exit $?
 }
 
@@ -548,15 +577,24 @@ gst.__copy_commit() {
     gst.__assert test $# = 5
     local -n __opts_ref="$1" __res_ref="$5"
     gst.dbg copy_commit "{$2}" "{$3}" "{$4}"
+    local format='%an%n%ae%n%aD%n%cn%n%ce%n%cD%n%B'
+    [[ -n "${split_virtual[$2]}" ]] || {
+        __res_ref=$(gst.__commit_tree_as "$3" "$4" "${__opts_ref[annotate]}" \
+            "${__opts_ref[gpg_sign]}" < <(git log -1 --no-show-signature \
+                --pretty=format:"$format" "$2")) ||
+            gst.crt "fatal: can't copy commit $2"
+        return
+    }
+    # Leave the pack of a detached commit out of the copy
     __res_ref=$(gst.__commit_tree_as "$3" "$4" "${__opts_ref[annotate]}" \
-        "${__opts_ref[gpg_sign]}" < <(git log -1 --no-show-signature \
-            --pretty=format:'%an%n%ae%n%aD%n%cn%n%ce%n%cD%n%B' "$2")) ||
-        gst.crt "fatal: can't copy commit $2"
+        "${__opts_ref[gpg_sign]}" < <(
+            git log -1 --no-show-signature --pretty=format:"${format%\%B}" "$2"
+            gst.__print_message_without_pack "$2"
+        )) || gst.crt "fatal: can't copy commit $2"
 }
 
 # Commit a tree with the author, committer and message that stdin gives, as
-# `git log` prints them, and print the commit. Set git's variables in a
-# subshell.
+# `git log` prints them, and print the commit. Set git's vars in a subshell.
 # $1: tree
 # $2: options for the parents, as ` -p <commit>` each
 # $3: annotation, put before the message
@@ -804,6 +842,8 @@ gst.__process_split_commit() {
         parents=$(git rev-parse "$rev^@")
         extracount=$((extracount + 1))
     }
+    # Add the subtree commits that a detached commit merged
+    [[ -z "${split_virtual[$rev]}" ]] || parents+=" ${split_virtual[$rev]}"
     gst.__progress "$revcount/$revmax ($createcount) [$extracount]"
 
     # Skip a commit split already
@@ -847,6 +887,284 @@ gst.__process_split_commit() {
     gst.__cache_set "$rev" "$newrev"
     gst.__cache_set latest_new "$newrev"
     gst.__cache_set latest_old "$rev"
+}
+
+# Detached subtrees ===========================================================
+
+# A detached add or merge has HEAD as its only parent. Its message names the
+# subtree commit it merged in a trailer git-subtree-parent, which split takes
+# as a further parent, and carries that commit and the objects of its tree
+# that the main tree lacks, as a pack. Its history stays out: the commit is
+# marked shallow. The pack sits in base64 between armor lines before the
+# trailers, as git parses trailers in time quadratic in their size.
+
+# Get the directory for temporary files, which gst.main removes at the end.
+# $1: name of the result variable holding the directory
+gst.__tmp_dir() {
+    local -n __res_ref="$1"
+    mkdir -p -- "$GIT_DIR/subtree-tmp.$$" ||
+        gst.crt "fatal: can't create $GIT_DIR/subtree-tmp.$$"
+    __res_ref="$GIT_DIR/subtree-tmp.$$"
+}
+
+# Write a subtree commit, with the objects of its tree that some trees lack,
+# as an armored block of base64. Stop above subtree.detachedPackLimit.
+# $1: subtree commit
+# $2: file to write the block to
+# ${@:3}: trees whose objects to leave out
+gst.__write_pack_block() {
+    gst.__assert test $# -ge 2
+    local -
+    set -o pipefail
+    local pack="$2.pack" encoded="$2.base64" size='' limit='' length=''
+    {
+        printf '%s\n' "$1"
+        git rev-list --objects "$1^{tree}" --not "${@:3}"
+    } | git pack-objects -q --stdout >"$pack" || gst.crt "fatal: can't pack $1"
+
+    # Keep messages of a size that git and its users handle well
+    size=$(stat -c %s -- "$pack") || exit $?
+    limit=$(git config --type=int --default=10m \
+        subtree.detachedPackLimit) || exit $?
+    [[ $size -le $limit ]] ||
+        gst.crt "fatal: the objects of $1 take $size bytes, more than" \
+            "subtree.detachedPackLimit ($limit). Merge with --no-detached," \
+            "or raise the limit."
+    [[ $size -le 1048576 ]] ||
+        gst.wrn "warning: the message carries $size bytes of objects of $1"
+
+    base64 -w 76 -- "$pack" >"$encoded" || exit $?
+    length=$(stat -c %s -- "$encoded") || exit $?
+    {
+        printf -- '-----BEGIN GIT SUBTREE PACK %s-----\n' "$length"
+        cat -- "$encoded"
+        printf '%s\n' '-----END GIT SUBTREE PACK-----'
+    } >"$2" || gst.crt "fatal: can't write $2"
+    rm -f -- "$pack" "$encoded"
+}
+
+# Write the message of a detached commit: the message, the pack, and the
+# trailers, which end with git-subtree-parent.
+# $1: file to write it to
+# $2: message
+# $3: trailers before git-subtree-parent, one per line, may be empty
+# $4: subtree commit merged
+# ${@:5}: trees whose objects to leave out of the pack
+gst.__write_detached_msg() {
+    gst.__assert test $# -ge 4
+    gst.__write_pack_block "$4" "$1.block" "${@:5}"
+    {
+        printf '%s\n\n' "$2"
+        cat -- "$1.block"
+        printf '\n'
+        [[ -z "$3" ]] || printf '%s\n' "$3"
+        printf '%s\n' "git-subtree-parent: $4"
+    } >"$1" || gst.crt "fatal: can't write $1"
+    rm -f -- "$1.block"
+}
+
+# Print the pack in the message of a detached commit.
+# $1: commit
+# return: 1 if it has none
+gst.__print_pack() (
+    set -o pipefail
+    local begin='-----BEGIN GIT SUBTREE PACK ' line='' length=''
+    {
+        while IFS= read -r line; do
+            [[ "$line" != "$begin"*----- ]] || break
+        done
+        length="${line#"$begin"}"
+        length="${length%-----}"
+        [[ "$length" =~ ^[0-9]+$ ]] || exit 1
+        head -c "$length"
+    } < <(git cat-file commit "$1") | base64 -d
+)
+
+# Print the message of a detached commit without its pack, for a copy.
+# $1: commit
+gst.__print_message_without_pack() {
+    local LC_ALL=C begin='-----BEGIN GIT SUBTREE PACK '
+    local end='-----END GIT SUBTREE PACK-----' tmp='' line='' found=false
+    local offset=0 length=''
+    gst.__tmp_dir tmp
+    git log -1 --no-show-signature --pretty=format:%B "$1" >"$tmp/message" ||
+        exit $?
+    # Find the byte offset of the block, as a file can be read from there
+    while IFS= read -r line; do
+        [[ "$line" != "$begin"*----- ]] || {
+            found=true
+            break
+        }
+        offset=$((offset + ${#line} + 1))
+    done <"$tmp/message"
+    "$found" || {
+        cat -- "$tmp/message"
+        return
+    }
+    # Leave out the BEGIN line, the base64, the END line and a blank line
+    length="${line#"$begin"}"
+    length="${length%-----}"
+    head -c "$offset" -- "$tmp/message"
+    tail -c "+$((offset + ${#line} + 1 + length + ${#end} + 2 + 1))" -- \
+        "$tmp/message"
+}
+
+# Find the detached commits of a subtree, and the commits they merged.
+# $1: directory of the subtree, empty for all subtrees
+# $2: commit to look from
+# $3: name of the result dict holding the merged commits of each detached
+#     commit, separated by blanks
+gst.__find_virtual_parents() {
+    gst.__assert test $# = 3
+    local -n __dic_ref="$3"
+    __dic_ref=()
+    local -a greps=(--grep='^git-subtree-parent: ')
+    [[ -z "$1" ]] ||
+        greps+=(--grep="^git-subtree-dir: $1/*\$" --all-match)
+    local commit='' merged=''
+    local format='%H %(trailers:key=git-subtree-parent,valueonly,separator=%x20)'
+    while read -r commit merged; do
+        [[ -z "$merged" ]] || __dic_ref["$commit"]="$merged"
+    done < <(
+        git log "${greps[@]}" --no-show-signature --format="$format" "$2"
+    ) || exit $?
+}
+
+# Restore the commits that detached commits merged, where they are missing,
+# from their messages, and mark them shallow: their history stays out.
+# $1: name of the dict of gst.__find_virtual_parents
+gst.__restore_virtual_parents() {
+    gst.__assert test $# = 1
+    local -n __dict_ref="$1"
+    [[ ${#__dict_ref[@]} -ne 0 ]] || return 0
+    local -
+    set -o pipefail
+
+    # Ask git once which of the merged commits exist
+    local commit='' merged='' type=''
+    local -a all_merged=()
+    for commit in "${!__dict_ref[@]}"; do
+        # shellcheck disable=SC2206 # split the list of commits
+        all_merged+=(${__dict_ref[$commit]})
+    done
+    local -A present=()
+    while read -r merged type; do
+        [[ "$type" == missing ]] || present["$merged"]=1
+    done < <(printf '%s\n' "${all_merged[@]}" |
+        git cat-file --batch-check='%(objectname) %(objecttype)')
+
+    # Unpack the packs of the detached commits whose merged ones are missing
+    local -a restored=() merged_list=()
+    for commit in "${!__dict_ref[@]}"; do
+        # shellcheck disable=SC2206 # split the list of commits
+        merged_list=(${__dict_ref[$commit]})
+        for merged in "${merged_list[@]}"; do
+            [[ -n "${present[$merged]}" ]] || break
+        done
+        [[ -z "${present[$merged]}" ]] || continue
+        gst.dbg "Restoring the subtree commits of $commit"
+        gst.__print_pack "$commit" | git unpack-objects -q ||
+            gst.crt "fatal: can't restore the subtree commits of $commit"
+        for merged in "${merged_list[@]}"; do
+            git cat-file -e "$merged^{commit}" ||
+                gst.crt "fatal: the pack of $commit lacks $merged"
+            present["$merged"]=1
+            restored+=("$merged")
+        done
+    done
+    gst.__update_shallow restored "${all_merged[@]}"
+}
+
+# Mark commits shallow, and drop the marks of others whose history is
+# complete now, e.g. after a fetch. Write the file through a lock, like git.
+# $1: name of the array of commits to mark
+# ${@:2}: commits whose marks to drop if their history is complete
+gst.__update_shallow() {
+    gst.__assert test $# -ge 1
+    local -n __arr_ref="$1"
+    local file='' line='' commit='' changed=false
+    file=$(git rev-parse --git-path shallow) || exit $?
+    local -A marks=()
+    [[ ! -f "$file" ]] || {
+        while read -r line; do
+            [[ -z "$line" ]] || marks["$line"]=1
+        done <"$file"
+    }
+    for commit in "${__arr_ref[@]}"; do
+        [[ -z "${marks[$commit]}" ]] || continue
+        marks["$commit"]=1
+        changed=true
+    done
+
+    # Check only the marks of these commits, not those of `clone --depth`
+    local -a marked=() complete=()
+    for commit in "${@:2}"; do
+        [[ -z "${marks[$commit]}" ]] || marked+=("$commit")
+    done
+    gst.__find_complete_histories complete "${marked[@]}"
+    for commit in "${complete[@]}"; do
+        gst.dbg "History of $commit is complete: unmark it"
+        unset 'marks[$commit]'
+        changed=true
+    done
+
+    "$changed" || return 0
+    (
+        set -C
+        : >"$file.lock"
+    ) 2>/dev/null || gst.crt "fatal: can't lock $file"
+    [[ ${#marks[@]} -ne 0 ]] || {
+        rm -f -- "$file" "$file.lock"
+        return
+    }
+    printf '%s\n' "${!marks[@]}" >"$file.lock" ||
+        gst.crt "fatal: can't write $file.lock"
+    mv -f -- "$file.lock" "$file" || gst.crt "fatal: can't write $file"
+}
+
+# Find the shallow commits whose parents and their history exist.
+# $1: name of the result array holding them
+# ${@:2}: commits marked shallow
+gst.__find_complete_histories() {
+    gst.__assert test $# -ge 1
+    local -n __res_ref="$1"
+    __res_ref=()
+    [[ $# -gt 1 ]] || return 0
+    # Read the parents from the commits themselves: the marks hide them
+    local LC_ALL=C oid='' type='' size='' content='' key='' value=''
+    local -A parents_of=()
+    while read -r oid type size; do
+        read -r -N "$size" content
+        read -r
+        while read -r key value; do
+            [[ -n "$key" ]] || break
+            [[ "$key" != parent ]] || parents_of["$oid"]+="$value "
+        done <<<"$content"
+    done < <(printf '%s\n' "${@:2}" | git cat-file --batch)
+
+    # Ask git once which parents exist, then walk the history of complete ones
+    local parent=''
+    local -a all_parents=()
+    for oid in "${!parents_of[@]}"; do
+        # shellcheck disable=SC2206 # split the list of parents
+        all_parents+=(${parents_of[$oid]})
+    done
+    local -A present=()
+    while read -r parent type; do
+        [[ "$type" == missing ]] || present["$parent"]=1
+    done < <(printf '%s\n' "${all_parents[@]}" |
+        git cat-file --batch-check='%(objectname) %(objecttype)')
+    local all=''
+    for oid in "${!parents_of[@]}"; do
+        all=true
+        for parent in ${parents_of[$oid]}; do
+            [[ -n "${present[$parent]}" ]] || all=false
+        done
+        "$all" || continue
+        # shellcheck disable=SC2086 # split the list of parents
+        git rev-list --quiet ${parents_of[$oid]} >/dev/null 2>&1 || continue
+        __res_ref+=("$oid")
+    done
 }
 
 # Commands ====================================================================
@@ -895,6 +1213,19 @@ gst.__add_commit() {
     local dir="${__opts_ref[dir]}" rev=''
     rev=$(git rev-parse --verify "$2^{commit}") || exit $?
 
+    # Pack the commit of a detached add first: that may fail on its size.
+    # Its tree is the subtree, so the pack holds only the commit.
+    # Leave out the mainline and split trailers: git-subtree-parent links it,
+    # and a mainline trailer would be wrong after a rebase.
+    local tmp='' detached="${__opts_ref[detached]}"
+    [[ "$detached" != true ]] || {
+        local message="${__opts_ref[message]}"
+        gst.__tmp_dir tmp
+        [[ -n "$message" ]] || message="Add '$dir/' from commit '$rev'"
+        gst.__write_detached_msg "$tmp/add-message" "$message" \
+            "git-subtree-dir: $dir" "$rev" "$rev^{tree}"
+    }
+
     # Put the subtree into the index, and write the tree of the merge
     gst.dbg "Adding $dir as '$rev'..."
     # Read the tree only for a genuine add, not the one of a rejoin
@@ -910,9 +1241,14 @@ gst.__add_commit() {
     headrev=$(git rev-parse --verify HEAD) || exit $?
     [[ -z "$headrev" || "$headrev" == "$rev" ]] || headp=(-p "$headrev")
 
-    # Commit with a squash of the subtree as the second parent, or with the
-    # commit itself
+    # Commit with a squash of the subtree as the second parent, with the
+    # commit itself, or detached, with the commit in the message
     local commit='' gpg_sign="${__opts_ref[gpg_sign]}"
+    # shellcheck disable=SC2086 # split the option like the original
+    [[ "$detached" != true ]] || {
+        commit=$(git commit-tree $gpg_sign "$tree" "${headp[@]}" \
+            -F "$tmp/add-message") || exit $?
+    }
     # shellcheck disable=SC2086 # split the option like the original
     [[ -z "${__opts_ref[squash]}" ]] || {
         rev=$(gst.__new_squash_commit "$dir" "$gpg_sign" "" "" "$rev") ||
@@ -922,7 +1258,7 @@ gst.__add_commit() {
             exit $?
     }
     # shellcheck disable=SC2086 # split the option like the original
-    [[ -n "${__opts_ref[squash]}" ]] || {
+    [[ -n "${__opts_ref[squash]}" || "$detached" == true ]] || {
         local revp=''
         revp=$(peel_committish "$rev") || exit $?
         commit=$(gst.__add_msg "$dir" "$headrev" "$rev" \
@@ -956,6 +1292,11 @@ gst.split() {
     [[ -z "${__opts_ref[rejoin]}" ]] || gst.__ensure_clean
 
     gst.dbg "Splitting $dir..."
+    # Restore the subtree commits that detached commits merged, which are
+    # further parents of them for split
+    local -A split_virtual=()
+    gst.__find_virtual_parents "$dir" "$rev" split_virtual
+    gst.__restore_virtual_parents split_virtual
     local -A split_cache=() split_notree=()
     # Map its commits to themselves if the history of --onto is the subtree
     local onto="${__opts_ref[onto]}"
@@ -978,6 +1319,16 @@ gst.split() {
     local cachedir=''
     local -a tips=()
     gst.__cache_dir "$options" cachedir
+    # Map those subtree commits to themselves, as a merge would.
+    # Their commits name them, so the key of the cache needs them not.
+    local merged_list='' merged=''
+    for merged_list in "${split_virtual[@]}"; do
+        # shellcheck disable=SC2086 # split the list of commits
+        for merged in $merged_list; do
+            [[ -n "${split_cache[$merged]}" ]] ||
+                gst.__cache_set "$merged" "$merged"
+        done
+    done
     gst.dbg "Using cachedir: $cachedir" >&2
     [[ -z "${__opts_ref[no_cache]}" ]] || rm -rf -- "$cachedir" ||
         gst.crt "fatal: can't delete old cachedir: $cachedir"
@@ -1079,6 +1430,10 @@ gst.merge() {
         rev="$new"
     }
 
+    [[ "${__opts_ref[detached]}" != true ]] || {
+        gst.__merge_detached "${!__opts_ref}" "$rev"
+        return
+    }
     # shellcheck disable=SC2086 # split the option like the original
     [[ -z "${__opts_ref[message]}" ]] || {
         git merge --no-ff -Xsubtree="${__opts_ref[prefix]}" \
@@ -1087,6 +1442,104 @@ gst.merge() {
     }
     # shellcheck disable=SC2086 # split the option like the original
     git merge --no-ff -Xsubtree="${__opts_ref[prefix]}" $gpg_sign "$rev"
+}
+
+# Merge a subtree commit without a merge commit: merge it with the split of
+# HEAD, which shares its history, and commit the result with HEAD as the only
+# parent. Leave conflicts to `git commit`, like `git merge --squash`.
+# $1: name of the options dict
+# $2: subtree commit
+gst.__merge_detached() {
+    gst.__assert test $# = 2
+    local -n __opts_ref="$1"
+    local dir="${__opts_ref[dir]}" rev="$2" ours='' tmp=''
+    gst.__tmp_dir tmp
+    ours=$(gst.split "$1" HEAD) || exit $?
+
+    # Merge the two histories of the subtree, without a working tree
+    local status=0 merged='' entry=''
+    local -a conflicts=()
+    git merge-tree -z --write-tree "$ours" "$rev" >"$tmp/merge-tree" ||
+        status=$?
+    [[ $status -le 1 ]] || gst.crt "fatal: can't merge $rev into '$dir'"
+    {
+        read -r -d '' merged
+        while read -r -d '' entry; do
+            [[ -n "$entry" ]] || break
+            conflicts+=("$entry")
+        done
+    } <"$tmp/merge-tree"
+
+    # Put the result into the subtree, in a tree of HEAD
+    local tree=''
+    GIT_INDEX_FILE="$tmp/index" git read-tree HEAD || exit $?
+    GIT_INDEX_FILE="$tmp/index" git rm -r -q --cached -- "$dir" || exit $?
+    GIT_INDEX_FILE="$tmp/index" git read-tree --prefix="$dir/" "$merged" ||
+        exit $?
+    tree=$(GIT_INDEX_FILE="$tmp/index" git write-tree) || exit $?
+    local message="${__opts_ref[message]}"
+    [[ -n "$message" ]] || message="Merge '$dir/' from commit '$rev'"
+    gst.__write_detached_msg "$tmp/merge-message" "$message" \
+        "git-subtree-dir: $dir" "$rev" "$tree" 'HEAD^{tree}'
+    git read-tree -m -u HEAD "$tree" || exit $?
+
+    # Commit, or stage the conflicts and leave the message to git commit
+    local commit=''
+    # shellcheck disable=SC2086 # split the option like the original
+    [[ ${#conflicts[@]} -ne 0 ]] || {
+        commit=$(git commit-tree ${__opts_ref[gpg_sign]} "$tree" -p HEAD \
+            -F "$tmp/merge-message") || exit $?
+        git reset -q "$commit" || exit $?
+        gst.inf >&2 "Merged '$rev' into '$dir'"
+        return
+    }
+    # Remove the merged entries of the paths first, with a null object id
+    local format='' null=''
+    format=$(git rev-parse --show-object-format) || exit $?
+    null=0000000000000000000000000000000000000000
+    [[ "$format" != sha256 ]] || null+='000000000000000000000000'
+    {
+        for entry in "${conflicts[@]}"; do
+            printf '0 %s\t%s\0' "$null" "$dir/${entry#*$'\t'}"
+        done
+        for entry in "${conflicts[@]}"; do
+            printf '%s\t%s\0' "${entry%%$'\t'*}" "$dir/${entry#*$'\t'}"
+        done
+    } | git update-index -z --index-info || exit $?
+    cp -- "$tmp/merge-message" "$(git rev-parse --git-path SQUASH_MSG)" ||
+        exit $?
+    gst.crt "Automatic merge failed; fix the conflicts in '$dir/', then" \
+        "commit the result with 'git commit'."
+}
+
+# Restore the subtree commits that detached commits merged, from their
+# messages, or print the pack of one.
+# $1: name of the options dict
+# ${@:2}: detached commits, by default those of HEAD (of the prefix if given)
+gst.unpack() {
+    local -n __opts_ref="$1"
+    shift
+    [[ -z "${__opts_ref[stdout]}" ]] || {
+        [[ $# -eq 1 ]] || gst.crt "fatal: --stdout takes one commit"
+        gst.__print_pack "$1" ||
+            gst.crt "fatal: can't print the pack of '$1'"
+        return
+    }
+    local -A virtual=()
+    [[ $# -ne 0 ]] || gst.__find_virtual_parents "${__opts_ref[dir]}" HEAD \
+        virtual
+    local commit='' merged=''
+    local format='%(trailers:key=git-subtree-parent,valueonly,separator=%x20)'
+    for commit in "$@"; do
+        merged=$(
+            git log -1 --no-show-signature --format="$format" "$commit"
+        ) || exit $?
+        [[ -n "$merged" ]] || gst.crt "fatal: '$commit' isn't detached"
+        commit=$(git rev-parse --verify "$commit^{commit}") || exit $?
+        # shellcheck disable=SC2034 # read through a nameref
+        virtual["$commit"]="$merged"
+    done
+    gst.__restore_virtual_parents virtual
 }
 
 # Fetch a ref of a repository and merge it into the subtree.
