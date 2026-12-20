@@ -88,6 +88,7 @@ gst.__normalize_args() {
     spec+="git subtree push  --prefix=<prefix> [-S[=<key-id>]]"
     spec+=" <repository> <refspec>$nl"
     spec+="git subtree unpack [--prefix=<prefix>] [--stdout] [<commit>...]$nl"
+    spec+="git subtree drop-cache [--prefix=<prefix>]$nl"
     spec+="--$nl"
     spec+="h,help!       show the help$nl"
     spec+="q,quiet!      quiet$nl"
@@ -146,6 +147,7 @@ gst.parse_args() {
     # With --rejoin, they also add or merge
     split | push) allow_split=1 && allow_addmerge=$rejoin ;;
     unpack) allow_unpack=1 ;;
+    drop-cache) ;;
     *) gst.crt "fatal: unknown command '$command'" ;;
     esac
     __dic_ref=([command]="$command" [rejoin]="$rejoin" [count]=$((count + 2)))
@@ -207,14 +209,15 @@ gst.main() {
     log_debug="${opts[debug]}"
 
     # Check the prefix: split checks it later against the commit, and
-    # unpack doesn't need one
+    # unpack and drop-cache don't need one
     local prefix="${opts[prefix]}"
-    [[ -n "$prefix" || "${opts[command]}" == unpack ]] ||
+    [[ -n "$prefix" || "${opts[command]}" == unpack ||
+        "${opts[command]}" == drop-cache ]] ||
         gst.crt "fatal: you must provide the --prefix option."
     case "${opts[command]}" in
     add) [[ ! -e "$prefix" ]] ||
         gst.crt "fatal: prefix '$prefix' already exists." ;;
-    split | unpack) ;;
+    split | unpack | drop-cache) ;;
     *) [[ -e "$prefix" ]] ||
         gst.crt "fatal: '$prefix' does not exist; use 'git subtree add'" ;;
     esac
@@ -240,7 +243,7 @@ gst.main() {
     gst.dbg "opts: {${args[*]:opts[count]}}"
     gst.dbg "gpg-sign: {${opts[gpg_sign]}}"
     gst.dbg
-    "gst.${opts[command]}" opts "${args[@]:opts[count]}"
+    "gst.${opts[command]//-/_}" opts "${args[@]:opts[count]}"
 }
 
 # Helpers =====================================================================
@@ -317,12 +320,13 @@ gst.__cache_load() {
 # $1: directory of the cache
 # $2: commit split now
 # $3: its split commit
-# ${@:4}: commits split before
+# $4: directory of the subtree, for drop-cache
+# ${@:5}: commits split before
 gst.__cache_save() {
     mkdir -p "$1" || gst.crt "fatal: can't create new cachedir: $1"
     local oldrev='' tip='' reached=''
     local -a tips=()
-    mapfile -t tips < <(git merge-base --independent "$2" "${@:4}") || exit $?
+    mapfile -t tips < <(git merge-base --independent "$2" "${@:5}") || exit $?
     # Write each file whole, then move it in place
     for oldrev in "${!split_cache[@]}"; do
         [[ "$oldrev" == latest_* ]] ||
@@ -342,6 +346,8 @@ gst.__cache_save() {
     mv -f "$1/notree.$$" "$1/notree" ||
         gst.crt "fatal: can't write the cache: $1"
     mv -f "$1/tips.$$" "$1/tips" || gst.crt "fatal: can't write the cache: $1"
+    printf '%s\n' "$4" >"$1/prefix" ||
+        gst.crt "fatal: can't write the cache: $1"
     git update-ref -m 'subtree split cache' \
         "refs/subtree-cache/${1##*/}" "$3" || exit $?
 }
@@ -1022,7 +1028,8 @@ gst.__find_virtual_parents() {
     [[ -z "$1" ]] ||
         greps+=(--grep="^git-subtree-dir: $1/*\$" --all-match)
     local commit='' merged=''
-    local format='%H %(trailers:key=git-subtree-parent,valueonly,separator=%x20)'
+    local format='%H %(trailers:key=git-subtree-parent'
+    format+=',valueonly,separator=%x20)'
     while read -r commit merged; do
         [[ -z "$merged" ]] || __dic_ref["$commit"]="$merged"
     done < <(
@@ -1362,7 +1369,7 @@ gst.split() {
     [[ -z "${split_notree[$rev]}" ]] ||
         latest_old="${split_cache[latest_old]}"
     [[ -n "$latest_new" ]] || gst.crt "fatal: no new revisions were found"
-    gst.__cache_save "$cachedir" "$rev" "$latest_new" "${tips[@]}"
+    gst.__cache_save "$cachedir" "$rev" "$latest_new" "$dir" "${tips[@]}"
     gst.__cache_prune "$cachedir"
 
     # Merge the split history back, as an add the first time, with the
@@ -1540,6 +1547,41 @@ gst.unpack() {
         virtual["$commit"]="$merged"
     done
     gst.__restore_virtual_parents virtual
+}
+
+# Remove the caches of split, of one subtree or all, with the refs that keep
+# their split commits from gc, and that `git log --all` shows.
+# $1: name of the options dict
+gst.drop_cache() {
+    local -n __opts_ref="$1"
+    shift
+    [[ $# -eq 0 ]] || gst.crt "fatal: drop-cache takes no arguments"
+    local root="$GIT_DIR/subtree-cache" dir="${__opts_ref[dir]}" cache=''
+    local cache_dir='' ref=''
+    # Find the caches of the subtree by the prefix that split saved. Take
+    # those of older versions too, which lack it: they only cost a split.
+    local -a caches=()
+    for cache in "$root"/*/; do
+        cache="${cache%/}"
+        [[ -d "$cache" ]] || continue
+        cache_dir="$dir"
+        [[ ! -f "$cache/prefix" ]] || cache_dir="$(<"$cache/prefix")"
+        [[ "$cache_dir" == "$dir" ]] || continue
+        caches+=("${cache##*/}")
+    done
+    # Take all refs without a prefix, also those whose directory is gone
+    [[ -n "$dir" ]] || {
+        caches=()
+        while read -r ref; do
+            caches+=("${ref#refs/subtree-cache/}")
+        done < <(git for-each-ref --format='%(refname)' refs/subtree-cache)
+        rm -rf -- "$root" || gst.crt "fatal: can't remove $root"
+    }
+    for cache in "${caches[@]}"; do
+        rm -rf -- "${root:?}/$cache" || gst.crt "fatal: can't remove $cache"
+        git update-ref -d "refs/subtree-cache/$cache" || exit $?
+        gst.inf "Dropped cache $cache"
+    done
 }
 
 # Fetch a ref of a repository and merge it into the subtree.

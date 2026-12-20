@@ -212,3 +212,34 @@ test_prune_caches() {
         "$(printf 'refs/subtree-cache/%s\n' "${caches[@]##*/}" | sort)" \
         "$(git for-each-ref --format='%(refname)' refs/subtree-cache | sort)"
 } >&"$_OUT" 2>&1
+
+# Drop the caches of one subtree or of all, so that gc prunes their commits
+test_drop_cache() {
+    local split='' split2=''
+    __test.create_history repo 5 || fail
+    cd repo || fail
+    mkdir lib2 || fail
+    echo 1 >lib2/file || fail
+    git add lib2 || fail
+    __test.tick
+    git commit -q -m lib2 || fail
+    split="$(__test.split)" || fail
+    split2="$(git subtree split --prefix=lib2 2>/dev/null)" || fail
+    assert_equals 2 "$(git for-each-ref refs/subtree-cache | wc -l)"
+    git subtree drop-cache --prefix=lib >/dev/null || fail
+    assert_equals "$split2" \
+        "$(git for-each-ref --format='%(objectname)' refs/subtree-cache)"
+    local -a caches=(.git/subtree-cache/*)
+    assert_equals 1 "${#caches[@]}"
+    assert_equals lib2 "$(cat "${caches[0]}/prefix")"
+    # Drop a cache without a prefix file, as older versions made them
+    rm "${caches[0]}/prefix" || fail
+    git subtree drop-cache --prefix=lib >/dev/null || fail
+    assert_equals "" "$(git for-each-ref refs/subtree-cache)"
+    git subtree drop-cache >/dev/null || fail
+    assert_fails "test -e .git/subtree-cache"
+    git reflog expire --expire-unreachable=now --all || fail
+    git gc -q --prune=now || fail
+    assert_fails "git cat-file -e $split"
+    assert_fails "git cat-file -e $split2"
+} >&"$_OUT" 2>&1
