@@ -8,8 +8,12 @@ processes only the commits since, with the same result as a full split (see [The
 That does automatically what `--graft-parent`, a patch from a Stack Overflow answer of 2013, did by
 hand, without `--rejoin` and without new commits in the main history.
 
+It adds *detached* subtrees (`--detached`, see [Detached subtrees](#detached-subtrees)): `add`,
+`merge` and `pull` without merge commits, which keep the main history linear, and a command `unpack`.
+
 Install it as `git-subtree` in git's exec path (`git --exec-path`), or anywhere git finds it, and run
-it as `git subtree`. It needs bash and git; it sources git's `git-sh-setup`.
+it as `git subtree`. It needs bash, git and coreutils; it sources git's `git-sh-setup`. Detached
+merges need git ≥ 2.38 (`merge-tree --write-tree`).
 
 ```sh
 tests/bash_unit tests/test-*.sh    # from this directory; needs git, optionally gpg
@@ -43,7 +47,8 @@ off:
 | Log | `gst.inf`, `gst.wrn`, `gst.err`, `gst.crt`, `gst.dbg`, `gst.__progress` | output; `gst.crt` prints and exits 1, like `die` |
 | Main | `gst.__normalize_args`, `gst.parse_args`, `gst.main` | read the options into a dict, check the prefix, run `gst.<command>` |
 | Helpers | `gst.__cache_*`, `gst.__find_*`, `gst.__copy_*`, `gst.__*_msg`, ... | the cache, the trailers, the commits |
-| Commands | `gst.add`, `gst.merge`, `gst.split`, `gst.pull`, `gst.push` | one per command |
+| Detached | `gst.__write_pack_block`, `gst.__print_pack`, `gst.__find_virtual_parents`, `gst.__restore_virtual_parents`, `gst.__update_shallow`, ... | packs in messages, virtual parents, shallow marks |
+| Commands | `gst.add`, `gst.merge`, `gst.split`, `gst.pull`, `gst.push`, `gst.unpack` | one per command |
 
 The options live in one dict, `opts` of `gst.main`, with `dir` (the prefix without a trailing slash).
 Commands get its name as their first argument, helpers the values they need, or its name where they
@@ -210,7 +215,19 @@ split in `$GIT_DIR/subtree-cache/<options>-<mappings>/`:
 The name holds two hashes of what changes the result: one of the prefix, `--annotate`, `-S`, `--onto`
 and `--ignore-joins`, and one of the mappings from trailers in the history (see below). Other options
 use another cache, and so does a history with another rejoin. Each subtree has its own caches. A ref
-`refs/subtree-cache/<name>` keeps the last split commit from git's gc.
+The reflog of a ref `refs/subtree-cache/<name>` keeps the last split commit from git's gc. The ref
+itself points to the empty tree, so `git log --all` and graph tools don't show the split history, and
+`git push --mirror` publishes only the ref. Each split adds two reflog entries: to the split commit,
+and back to the empty tree.
+
+- **Retention:** the entries expire like other unreachable reflog entries, after
+  `gc.reflogExpireUnreachable` (30 days by default), counted from the last split. Set it for the cache
+  alone with `git config 'gc.refs/subtree-cache/*.reflogExpireUnreachable' <time>`, e.g. `never`. After
+  that, gc prunes the split commits, and the cache splits them again.
+- **Dropping it:** `git reflog expire --expire-unreachable=now --all` then `git gc --prune=now` prunes
+  the split commits; `git subtree drop-cache [--prefix=<prefix>]` also removes the caches of one
+  subtree, or all, with their refs. Each cache records its prefix in a file `prefix`; with
+  `--prefix`, caches of older versions, without that file, go too.
 
 The cache follows git's own retention:
 
@@ -379,6 +396,79 @@ gitGraph
     checkout subtree
     commit id: "change lib (split)" tag: "remote lib, after"
 ```
+
+## Detached subtrees
+
+`add`, `merge` and `pull` with `--detached` (or `git config subtree.detached true`, overridden by
+`--no-detached`) bring the subtree in without a merge commit. The subtree's history stays out of the
+main history, which stays linear, also through rebases, which drop merge commits. `split` gives the
+same split history as for merges, on every clone.
+
+```mermaid
+gitGraph
+    commit id: "m1"
+    commit id: "Add 'lib/' (detached)" tag: "parent s2 + pack"
+    commit id: "change lib"
+    commit id: "Merge 'lib/' (detached)" tag: "parent s3 + pack"
+```
+
+A merge parent gives split two things, which a detached commit carries in its message instead:
+
+- **The link**: a trailer `git-subtree-parent: <commit>` names the subtree commit that it merged.
+  `gst.__find_virtual_parents` reads them once per split, and `gst.__process_split_commit` adds them to
+  the parents that rev-list gives, as *virtual parents*, mapped to themselves.
+- **The objects** of that commit, which `commit-tree -p` and the tree comparison need. Its history isn't
+  needed: the commit is marked shallow in `.git/shallow`, as in a `clone --depth`. The message carries
+  the commit and the objects of its tree that the new tree lacks: after an add only the commit, about
+  250 bytes; after a merge, also the files where local changes won. `git pack-objects` packs them, and
+  base64 puts them between armor lines before the trailers:
+
+```
+Merge 'lib/' from commit '3f2a…'
+
+-----BEGIN GIT SUBTREE PACK 284-----
+UEFDSwAAAAIAAAABnQt4nJXLQQqDMBBA0X1OkX0pJJMxiVBKr5LMjChoIlHB4xfP0OX/8EA…
+-----END GIT SUBTREE PACK-----
+
+git-subtree-dir: lib
+git-subtree-parent: 3f2a…
+```
+
+The pack sits before the trailers, not in one: git parses trailers in time quadratic in their size,
+13.8 s for 10 MB. The number in the BEGIN line is the length of the base64, which lets a script read
+up to that line and hand the rest to `head -c`. Packs above `subtree.detachedPackLimit` (default
+10 MiB) stop the command, with a hint to merge without `--detached`; above 1 MiB it warns. Up to that
+size, everyday git commands stay under a second.
+
+```mermaid
+flowchart LR
+    A["split"] --> B["find virtual<br>parents"] --> C{"missing?"}
+    C -- yes --> D["unpack from the<br>message, mark<br>shallow"] --> E
+    C -- no --> E["drop marks of<br>complete histories"] --> F["walk, with virtual<br>parents; copies<br>without the pack"]
+```
+
+- **Merges.** `gst.__merge_detached` merges with `git merge-tree --write-tree` the split of HEAD and the
+  subtree commit, two histories with a real merge base (the last commit merged, or one pushed since).
+  It puts the result into the prefix, and commits it with HEAD as its only parent. On conflicts it
+  stages them with `update-index --index-info`, puts the message into `SQUASH_MSG`, and stops: a plain
+  `git commit` then makes the detached commit.
+- **Adds** carry only `git-subtree-dir` and `git-subtree-parent`, no mainline trailer, which a rebase
+  would make wrong.
+- **Shallow marks** must stay while a ref reaches a split commit built on the marked commit: without
+  them, `fsck` reports a broken link and `gc` aborts. Split adds them when it restores commits, and
+  drops those whose history became complete, e.g. after `git fetch --unshallow <upstream>`. A plain
+  fetch into a repository with marks doesn't deepen them.
+- **Copies** of detached commits leave the pack out (`gst.__print_message_without_pack`), so it never
+  reaches the split history or upstream.
+- **`git subtree unpack [-P <prefix>] [<commit>...]`** restores the subtree commits of the detached
+  commits given, or of all in HEAD's history, as split does; with `--stdout` it prints the pack of
+  one, for `git index-pack --stdin` or inspection.
+- **Refused:** `--squash` and `split --rejoin` with detached subtrees.
+- **Speed:** without detached commits, a split costs one `git log` more. A fresh clone with 100
+  detached merges restores them once in its first split, 1.5 s more; later splits are as fast as
+  usual. Each 10 MB of packs in the history adds about 0.1 s per `git log --grep`, three per split.
+- **git's own `git subtree`** doesn't know detached commits: on a fresh clone it can't split adds, and
+  it leaves merged subtree commits out of the split history, so that a push fails as a non-fast-forward.
 
 ## Kept from the original
 
