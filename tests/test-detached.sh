@@ -270,3 +270,29 @@ test_unpack() {
     assert "git index-pack --stdin <pack"
     assert_fails "git subtree unpack --stdout HEAD"
 } >&"$_OUT" 2>&1
+
+# Refuse a git-subtree-parent that isn't an object id, before git sees it
+test_refuse_invalid_parent() {
+    git init -q main || fail
+    cd main || fail
+    __test.change lib/a a 'add lib' || fail
+    printf '%s\n' 'Detached' '' 'git-subtree-dir: lib' \
+        'git-subtree-parent: --output=x' >msg || fail
+    __test.change lib/b b x || fail
+    git commit -q --amend -F msg || fail
+    assert_fails "git subtree split -q -P lib"
+    git subtree split -q -P lib 2>err
+    assert "grep -q \"invalid git-subtree-parent '--output=x'\" err"
+    assert_fails "test -e x"
+} >&"$_OUT" 2>&1
+
+# Merge nothing when the subtree has the commit already
+test_pull_already_merged() {
+    local head=''
+    __test.create_main main --detached >/dev/null 2>&1 || fail
+    cd main || fail
+    head="$(git rev-parse HEAD)" || fail
+    git subtree pull -P lib --detached ../up.git main 2>err || fail
+    assert "grep -q 'Already up to date.' err"
+    assert_equals "$head" "$(git rev-parse HEAD)"
+} >&"$_OUT" 2>&1

@@ -236,7 +236,7 @@ gst.main() {
         gst.crt "fatal: --rejoin doesn't work with detached subtrees;" \
             "use --no-detached."
     # Remove the temporary files of any command when the script ends
-    trap 'rm -rf -- "$GIT_DIR/subtree-tmp.$$"' EXIT
+    trap 'rm -rf -- "${GIT_DIR:?}/subtree-tmp.$$"' EXIT
 
     # Drop a slash at the end of the prefix
     [[ -z "$prefix" ]] || opts[dir]="$(dirname "$prefix/.")"
@@ -329,9 +329,10 @@ gst.__cache_load() {
 # ${@:5}: commits split before
 gst.__cache_save() {
     mkdir -p "$1" || gst.crt "fatal: can't create new cachedir: $1"
-    local oldrev='' tip='' reached=''
+    local oldrev='' tip='' reached='' independent=''
     local -a tips=()
-    mapfile -t tips < <(git merge-base --independent "$2" "${@:5}") || exit $?
+    independent=$(git merge-base --independent "$2" "${@:5}") || exit $?
+    mapfile -t tips <<<"$independent"
     # Write each file whole, then move it in place
     for oldrev in "${!split_cache[@]}"; do
         [[ "$oldrev" == latest_* ]] ||
@@ -378,7 +379,8 @@ gst.__cache_prune() {
         }
         "$stale" || continue
         gst.dbg "Removing cache: $cache"
-        rm -rf -- "$cache" || gst.crt "fatal: can't remove the cache: $cache"
+        rm -rf -- "${cache:?}" ||
+            gst.crt "fatal: can't remove the cache: $cache"
         git update-ref -d "refs/subtree-cache/${cache##*/}" || exit $?
     done < <(stat -c '%Y %n' -- "${1%/*}"/*/ | sort -rn)
 }
@@ -953,7 +955,7 @@ gst.__write_pack_block() {
         cat -- "$encoded"
         printf '%s\n' '-----END GIT SUBTREE PACK-----'
     } >"$2" || gst.crt "fatal: can't write $2"
-    rm -f -- "$pack" "$encoded"
+    rm -f -- "${pack:?}" "${encoded:?}"
 }
 
 # Write the message of a detached commit: the message, the pack, and the
@@ -973,7 +975,7 @@ gst.__write_detached_msg() {
         [[ -z "$3" ]] || printf '%s\n' "$3"
         printf '%s\n' "git-subtree-parent: $4"
     } >"$1" || gst.crt "fatal: can't write $1"
-    rm -f -- "$1.block"
+    rm -f -- "${1:?}.block"
 }
 
 # Print the pack in the message of a detached commit.
@@ -1014,12 +1016,19 @@ gst.__print_message_without_pack() {
         cat -- "$tmp/message"
         return
     }
-    # Leave out the BEGIN line, the base64, the END line and a blank line
+    # Leave out the BEGIN line, the base64, the END line and a blank line,
+    # after checking that the END line is where the length says
     length="${line#"$begin"}"
     length="${length%-----}"
+    [[ "$length" =~ ^[0-9]+$ ]] ||
+        gst.crt "fatal: the pack in the message of $1 is damaged"
+    local end_offset=$((offset + ${#line} + 1 + length)) found_end=''
+    found_end=$(tail -c "+$((end_offset + 1))" -- "$tmp/message" |
+        head -c "${#end}") || exit $?
+    [[ "$found_end" == "$end" ]] ||
+        gst.crt "fatal: the pack in the message of $1 is damaged"
     head -c "$offset" -- "$tmp/message"
-    tail -c "+$((offset + ${#line} + 1 + length + ${#end} + 2 + 1))" -- \
-        "$tmp/message"
+    tail -c "+$((end_offset + ${#end} + 2 + 1))" -- "$tmp/message"
 }
 
 # Find the detached commits of a subtree, and the commits they merged.
@@ -1038,10 +1047,25 @@ gst.__find_virtual_parents() {
     local format='%H %(trailers:key=git-subtree-parent'
     format+=',valueonly,separator=%x20)'
     while read -r commit merged; do
-        [[ -z "$merged" ]] || __dic_ref["$commit"]="$merged"
+        [[ -n "$merged" ]] || continue
+        # shellcheck disable=SC2086 # split the list of commits
+        gst.__check_object_ids "$commit" $merged
+        __dic_ref["$commit"]="$merged"
     done < <(
         git log "${greps[@]}" --no-show-signature --format="$format" "$2"
     ) || exit $?
+}
+
+# Stop unless the commits that a detached commit names are full object ids:
+# they come from messages, and reach git's arguments and .git/shallow.
+# $1: detached commit
+# ${@:2}: commits it names
+gst.__check_object_ids() {
+    local id=''
+    for id in "${@:2}"; do
+        [[ "$id" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] ||
+            gst.crt "fatal: invalid git-subtree-parent '$id' in commit $1"
+    done
 }
 
 # Restore the commits that detached commits merged, where they are missing,
@@ -1128,12 +1152,17 @@ gst.__update_shallow() {
         : >"$file.lock"
     ) 2>/dev/null || gst.crt "fatal: can't lock $file"
     [[ ${#marks[@]} -ne 0 ]] || {
-        rm -f -- "$file" "$file.lock"
+        rm -f -- "${file:?}" "${file:?}.lock"
         return
     }
-    printf '%s\n' "${!marks[@]}" >"$file.lock" ||
+    printf '%s\n' "${!marks[@]}" >"$file.lock" || {
+        rm -f -- "${file:?}.lock"
         gst.crt "fatal: can't write $file.lock"
-    mv -f -- "$file.lock" "$file" || gst.crt "fatal: can't write $file"
+    }
+    mv -f -- "$file.lock" "$file" || {
+        rm -f -- "${file:?}.lock"
+        gst.crt "fatal: can't write $file"
+    }
 }
 
 # Find the shallow commits whose parents and their history exist.
@@ -1148,6 +1177,7 @@ gst.__find_complete_histories() {
     local LC_ALL=C oid='' type='' size='' content='' key='' value=''
     local -A parents_of=()
     while read -r oid type size; do
+        [[ "$type" != missing ]] || continue
         read -r -N "$size" content
         read -r
         while read -r key value; do
@@ -1344,7 +1374,7 @@ gst.split() {
         done
     done
     gst.dbg "Using cachedir: $cachedir" >&2
-    [[ -z "${__opts_ref[no_cache]}" ]] || rm -rf -- "$cachedir" ||
+    [[ -z "${__opts_ref[no_cache]}" ]] || rm -rf -- "${cachedir:?}" ||
         gst.crt "fatal: can't delete old cachedir: $cachedir"
     gst.__cache_load "$cachedir" tips
     excludes+=("${tips[@]/#/^}")
@@ -1473,6 +1503,11 @@ gst.__merge_detached() {
     local dir="${__opts_ref[dir]}" rev="$2" ours='' tmp=''
     gst.__tmp_dir tmp
     ours=$(gst.split "$1" HEAD) || exit $?
+    # Merge nothing that the subtree has already, like git merge
+    ! git merge-base --is-ancestor "$rev" "$ours" || {
+        gst.inf >&2 "Already up to date."
+        return
+    }
 
     # Merge the two histories of the subtree, without a working tree
     local status=0 merged='' entry=''
@@ -1491,7 +1526,8 @@ gst.__merge_detached() {
     # Put the result into the subtree, in a tree of HEAD
     local tree=''
     GIT_INDEX_FILE="$tmp/index" git read-tree HEAD || exit $?
-    GIT_INDEX_FILE="$tmp/index" git rm -r -q --cached -- "$dir" || exit $?
+    GIT_INDEX_FILE="$tmp/index" git --literal-pathspecs rm -r -q --cached \
+        -- "$dir" || exit $?
     GIT_INDEX_FILE="$tmp/index" git read-tree --prefix="$dir/" "$merged" ||
         exit $?
     tree=$(GIT_INDEX_FILE="$tmp/index" git write-tree) || exit $?
@@ -1554,6 +1590,8 @@ gst.unpack() {
         ) || exit $?
         [[ -n "$merged" ]] || gst.crt "fatal: '$commit' isn't detached"
         commit=$(git rev-parse --verify "$commit^{commit}") || exit $?
+        # shellcheck disable=SC2086 # split the list of commits
+        gst.__check_object_ids "$commit" $merged
         # shellcheck disable=SC2034 # read through a nameref
         virtual["$commit"]="$merged"
     done
@@ -1586,10 +1624,11 @@ gst.drop_cache() {
         while read -r ref; do
             caches+=("${ref#refs/subtree-cache/}")
         done < <(git for-each-ref --format='%(refname)' refs/subtree-cache)
-        rm -rf -- "$root" || gst.crt "fatal: can't remove $root"
+        rm -rf -- "${root:?}" || gst.crt "fatal: can't remove $root"
     }
     for cache in "${caches[@]}"; do
-        rm -rf -- "${root:?}/$cache" || gst.crt "fatal: can't remove $cache"
+        rm -rf -- "${root:?}/${cache:?}" ||
+            gst.crt "fatal: can't remove $cache"
         git update-ref -d "refs/subtree-cache/$cache" || exit $?
         gst.inf "Dropped cache $cache"
     done
