@@ -133,3 +133,82 @@ test_split_older_commit() {
     assert_equals 0 "$(__test.count_processed HEAD~4)"
     assert "__test.check_same_as_full HEAD~4"
 } >&"$_OUT" 2>&1
+
+# Print the directory of the only cache.
+__test.cache_dir() {
+    local -a dirs=(.git/subtree-cache/*)
+    [[ ${#dirs[@]} -eq 1 ]] || return 1
+    printf '%s\n' "${dirs[0]}"
+}
+
+# Drop the entries of commits that a rebase replaced, once git pruned them
+test_drop_rebased_entries() {
+    local cache=''
+    __test.create_history repo 10 || fail
+    cd repo || fail
+    __test.split >/dev/null || fail
+    git reset -q --hard HEAD~3 || fail
+    __test.commit lib/rewritten || fail
+    __test.commit lib/rewritten2 || fail
+    __test.split >/dev/null || fail
+    git reflog expire --expire=now --all || fail
+    git gc -q --prune=now || fail
+    assert "__test.check_same_as_full"
+    cache="$(__test.cache_dir)" || fail
+    # 7 kept commits and the 2 new ones
+    assert_equals 9 "$(wc -l <"$cache/map")"
+    assert_equals "$(git rev-parse HEAD)" "$(cat "$cache/tips")"
+} >&"$_OUT" 2>&1
+
+# Keep only tips on branches that the others don't contain
+test_keep_tips_of_branches() {
+    local cache=''
+    __test.create_history repo 10 || fail
+    cd repo || fail
+    git branch side HEAD~2 || fail
+    git checkout -q side || fail
+    __test.commit --no-tag lib/side || fail
+    __test.split >/dev/null || fail
+    git checkout -q main || fail
+    __test.split HEAD~4 >/dev/null || fail
+    __test.split >/dev/null || fail
+    cache="$(__test.cache_dir)" || fail
+    assert_equals "$(git rev-parse main side | sort)" \
+        "$(sort "$cache/tips")"
+    git branch -q -D side || fail
+    __test.split >/dev/null || fail
+    assert_equals "$(git rev-parse main)" "$(cat "$cache/tips")"
+} >&"$_OUT" 2>&1
+
+# Remove all but the newest 3 other caches of the same options, and caches
+# unused for 90 days, with their refs
+test_prune_caches() {
+    local cache='' options='' name=''
+    __test.create_history repo 10 || fail
+    cd repo || fail
+    __test.split >/dev/null || fail
+    cache="$(__test.cache_dir)" || fail
+    name="${cache##*/}"
+    options="${name%%-*}"
+    __test.make_cache() {
+        mkdir ".git/subtree-cache/$1" || return 1
+        touch -d "$2" ".git/subtree-cache/$1" || return 1
+        git update-ref "refs/subtree-cache/$1" HEAD || return 1
+    }
+    __test.make_cache "$options-a" '1 day ago' || fail
+    __test.make_cache "$options-b" '2 days ago' || fail
+    __test.make_cache "$options-c" '3 days ago' || fail
+    __test.make_cache "$options-d" '4 days ago' || fail
+    __test.make_cache other-x '5 days ago' || fail
+    __test.make_cache other-y '100 days ago' || fail
+    __test.make_cache 12345 '100 days ago' || fail
+    unset -f __test.make_cache
+    __test.split >/dev/null || fail
+    local -a caches=(.git/subtree-cache/*)
+    assert_equals \
+        "$(printf '%s\n' "$name" "$options"-{a,b,c} other-x | sort)" \
+        "$(printf '%s\n' "${caches[@]##*/}" | sort)"
+    assert_equals \
+        "$(printf 'refs/subtree-cache/%s\n' "${caches[@]##*/}" | sort)" \
+        "$(git for-each-ref --format='%(refname)' refs/subtree-cache | sort)"
+} >&"$_OUT" 2>&1

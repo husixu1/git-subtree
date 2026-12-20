@@ -229,25 +229,28 @@ gst.main() {
 
 # Find the directory of the cache for the options of this split and the
 # mappings that it holds already, from --onto and the trailers in history.
+# Name it <options>-<mappings>, hashes of each, so that gst.__cache_prune
+# finds the caches of the same options that other trailers made.
 # $1: name of the options dict
 # $2: name of the result variable holding the directory
 gst.__cache_dir() {
     local -n __opts_ref="$1" __res_ref="$2"
-    local key='' entries='' onto='' oldrev=''
+    local options_key='' entries_key='' entries='' onto='' oldrev=''
     # shellcheck disable=SC2086 # split the option like the original
     [[ -z "${__opts_ref[onto]}" ]] || onto=$(git rev-parse ${__opts_ref[onto]})
+    options_key=$(printf '%s\n' 2 "${__opts_ref[dir]}" \
+        "${__opts_ref[annotate]}" "${__opts_ref[gpg_sign]}" "$onto" \
+        "${__opts_ref[ignore_joins]}" | git hash-object --stdin) || exit $?
     for oldrev in "${!split_cache[@]}"; do
         entries+="$oldrev ${split_cache[$oldrev]}"$'\n'
     done
-    key=$(printf '%s\n' 1 "${__opts_ref[dir]}" "${__opts_ref[annotate]}" \
-        "${__opts_ref[gpg_sign]}" "$onto" "${__opts_ref[ignore_joins]}" \
-        "$(sort <<<"$entries")" |
-        git hash-object --stdin) || exit $?
-    __res_ref="$GIT_DIR/subtree-cache/$key"
+    entries_key=$(sort <<<"$entries" | git hash-object --stdin) || exit $?
+    __res_ref="$GIT_DIR/subtree-cache/$options_key-$entries_key"
 }
 
-# Load the cache of earlier splits, without split commits that git pruned
-# since. Keep what this split cached already.
+# Load the cache of earlier splits, without the commits and split commits
+# that git pruned since, which also drops those that a rebase replaced. Keep
+# what this split cached already.
 # $1: directory of the cache
 # $2: name of the result array holding the commits split before
 gst.__cache_load() {
@@ -259,40 +262,42 @@ gst.__cache_load() {
     mapfile -t lines <"$1/map"
     [[ ! -f "$1/tips" ]] || mapfile -t saved_tips <"$1/tips"
 
-    # Ask git once which of the split commits and tips exist
+    local -a notree=()
+    [[ ! -f "$1/notree" ]] || mapfile -t notree <"$1/notree"
+
+    # Ask git once which of the commits, split commits and tips exist
     local -A exists=()
     while read -r line type; do
         [[ "$type" == missing ]] || exists["$line"]=1
-    done < <(printf '%s\n' "${lines[@]#* }" "${saved_tips[@]}" |
+    done < <(printf '%s\n' "${lines[@]%% *}" "${lines[@]#* }" \
+        "${notree[@]}" "${saved_tips[@]}" |
         git cat-file --batch-check='%(objectname) %(objecttype)')
 
     for line in "${lines[@]}"; do
         read -r oldrev newrev <<<"$line"
-        [[ -n "${exists[$newrev]}" && -z "${split_cache[$oldrev]}" ]] ||
-            continue
-        split_cache["$oldrev"]="$newrev"
+        [[ -n "${exists[$oldrev]}" && -n "${exists[$newrev]}" ]] || continue
+        [[ -n "${split_cache[$oldrev]}" ]] || split_cache["$oldrev"]="$newrev"
     done
-    [[ ! -f "$1/notree" ]] || {
-        mapfile -t lines <"$1/notree"
-        for line in "${lines[@]}"; do
-            [[ -z "$line" ]] || split_notree["$line"]=1
-        done
-    }
+    for line in "${notree[@]}"; do
+        [[ -z "${exists[$line]}" ]] || split_notree["$line"]=1
+    done
     for line in "${saved_tips[@]}"; do
         [[ -z "${exists[$line]}" ]] || __res_ref+=("$line")
     done
 }
 
 # Save the cache for the next split, with the commit split now as a tip, and
-# keep its split commit from git's gc with a ref.
+# keep its split commit from git's gc with a ref. Keep only the tips that
+# exclude more: not those in the history of others, nor those on no branch.
 # $1: directory of the cache
 # $2: commit split now
 # $3: its split commit
 # ${@:4}: commits split before
 gst.__cache_save() {
     mkdir -p "$1" || gst.crt "fatal: can't create new cachedir: $1"
-    local oldrev='' tip=''
-    local -A tips=()
+    local oldrev='' tip='' reached=''
+    local -a tips=()
+    mapfile -t tips < <(git merge-base --independent "$2" "${@:4}") || exit $?
     # Write each file whole, then move it in place
     for oldrev in "${!split_cache[@]}"; do
         [[ "$oldrev" == latest_* ]] ||
@@ -301,9 +306,12 @@ gst.__cache_save() {
     for oldrev in "${!split_notree[@]}"; do
         printf '%s\n' "$oldrev"
     done >"$1/notree.$$" || gst.crt "fatal: can't write the cache: $1"
-    for tip in "${@:4}" "$2"; do
-        [[ -n "${tips[$tip]}" ]] || printf '%s\n' "$tip"
-        tips["$tip"]=1
+    for tip in "${tips[@]}"; do
+        reached=x
+        [[ "$tip" == "$2" ]] ||
+            reached=$(git for-each-ref --count=1 --contains="$tip" \
+                --format=x refs/heads refs/remotes refs/tags) || exit $?
+        [[ -z "$reached" ]] || printf '%s\n' "$tip"
     done >"$1/tips.$$" || gst.crt "fatal: can't write the cache: $1"
     mv -f "$1/map.$$" "$1/map" || gst.crt "fatal: can't write the cache: $1"
     mv -f "$1/notree.$$" "$1/notree" ||
@@ -311,6 +319,30 @@ gst.__cache_save() {
     mv -f "$1/tips.$$" "$1/tips" || gst.crt "fatal: can't write the cache: $1"
     git update-ref -m 'subtree split cache' \
         "refs/subtree-cache/${1##*/}" "$3" || exit $?
+}
+
+# Remove the caches that others replaced, with their refs: of the same
+# options, all but the 3 newest others, as a rejoin or a squash makes another
+# one, and any cache unused for 90 days, also those of the original script.
+# $1: directory of the cache in use
+gst.__cache_prune() {
+    local options="${1##*/}" now='' mtime='' cache='' stale='' kept=0
+    options="${options%%-*}"
+    printf -v now '%(%s)T' -1
+    while read -r mtime cache; do
+        cache="${cache%/}"
+        [[ "$cache" != "$1" ]] || continue
+        stale=false
+        [[ $((now - mtime)) -lt $((90 * 86400)) ]] || stale=true
+        [[ "${cache##*/}" != "$options"-* ]] || {
+            kept=$((kept + 1))
+            [[ $kept -le 3 ]] || stale=true
+        }
+        "$stale" || continue
+        gst.dbg "Removing cache: $cache"
+        rm -rf -- "$cache" || gst.crt "fatal: can't remove the cache: $cache"
+        git update-ref -d "refs/subtree-cache/${cache##*/}" || exit $?
+    done < <(stat -c '%Y %n' -- "${1%/*}"/*/ | sort -rn)
 }
 
 # Get the cached commits of those that the cache knows.
@@ -980,6 +1012,7 @@ gst.split() {
         latest_old="${split_cache[latest_old]}"
     [[ -n "$latest_new" ]] || gst.crt "fatal: no new revisions were found"
     gst.__cache_save "$cachedir" "$rev" "$latest_new" "${tips[@]}"
+    gst.__cache_prune "$cachedir"
 
     # Merge the split history back, as an add the first time, with the
     # message of a rejoin
