@@ -1,25 +1,122 @@
-# git-subtree
+# About
 
-`git-subtree.sh` is git's `git subtree` (from `contrib/subtree`, git 2.54), rewritten in bash. It
-behaves like the original: same commands, options, messages and commits, checked with git's own
-tests, which `tests/` holds as bash_unit tests. The code differs, and `split` is faster: about a
-third on a full split, and incremental after that. It keeps a cache of earlier splits, so a split
-processes only the commits since, with the same result as a full split (see [The cache](#the-cache)).
-That does automatically what `--graft-parent`, a patch from a Stack Overflow answer of 2013, did by
-hand, without `--rejoin` and without new commits in the main history.
+A *subtree* is a directory of a repository whose history can also live as a repository of its own.
+`git subtree` moves history between the two: it brings another project's history into a directory,
+and turns the history of a directory into the commits of a repository of its own. Unlike submodules,
+the files are part of the main repository: a clone has them, and nobody needs to know about the
+subtree but those who sync it.
 
-It adds *detached* subtrees (`--detached`, see [Detached subtrees](#detached-subtrees)): `add`,
-`merge` and `pull` without merge commits, which keep the main history linear, and a command `unpack`.
+It fits when you want to:
 
-Install it as `git-subtree` in git's exec path (`git --exec-path`), or anywhere git finds it, and run
-it as `git subtree`. It needs bash, git and coreutils; it sources git's `git-sh-setup`. Detached
-merges need git ≥ 2.38 (`merge-tree --write-tree`).
+- **Publish a subdirectory of a private repository**, e.g. a library, documentation or examples that
+  you develop together with private code. `split` or `push` turns the history of the directory into
+  a history of its own, which you can publish while the rest stays private.
+- **Bring another project in and maintain it there**, e.g. a vendored library that you patch. `add`
+  brings its history into a directory, `pull` merges its updates, and `push` sends your changes back
+  upstream.
+- **Extract a directory into a new repository**, with its history, when a part of a project outgrows
+  it.
+
+This version is `git-subtree.sh` of git's `contrib/subtree` (git 2.54), rewritten in bash. It gives
+the same commands, options, messages and commits, checked with git's own tests, which `tests/` holds
+as bash_unit tests. It adds:
+
+- **An incremental split.** A cache of earlier splits makes a split process only the commits since,
+  with the result of a full split: 0.15 s instead of 8 s for 400 commits. It survives rebases, and
+  needs neither `--rejoin` nor new commits in the main history. It does automatically what
+  `--graft-parent`, a patch from a Stack Overflow answer of 2013, did by hand.
+- **Detached subtrees** (`--detached`): `add`, `merge` and `pull` without merge commits. The main
+  history stays linear and free of the other project's history, and `split` still gives the same
+  result, on every clone.
+- **Conveniences:** `split --branch --force` moves the branch also where it doesn't fast-forward, e.g.
+  after a reset; `push` forces with a `+` before the refspec, which the original takes but drops;
+  `drop-cache` removes the cache; `unpack` restores the commits of detached subtrees.
+
+# Usage
+
+Install `git-subtree.sh` as `git-subtree` in git's exec path (`git --exec-path`), or under any other
+name `git-<name>` on your `PATH`, and run it as `git subtree` (or `git <name>`). A copy under another
+name leaves git's own version in place. It needs bash, git and coreutils; detached merges need git
+2.38 or newer.
+
+## Publish a subdirectory
 
 ```sh
-tests/bash_unit tests/test-*.sh    # from this directory; needs git, optionally gpg
+# Split the history of docs/ into the branch docs-public, and push that
+git subtree split --prefix=docs --branch=docs-public
+git push public docs-public:main
+
+# Or split and push in one step
+git subtree push --prefix=docs public main
 ```
 
-## Overview
+Each split takes only the commits since the last one, from the cache. The split commits are the same
+on every clone and every run, so the published history only grows. After you rewrite the main
+history, e.g. with `git reset` or a rebase, the split history changes too: `--branch` then refuses to
+move the branch back, unless you add `--force`, and the push needs a force-push
+(`git subtree push --prefix=docs public +main`).
+
+## Bring another project in, and maintain it
+
+```sh
+git subtree add  --prefix=vendor/lib https://example.com/lib.git v1.2   # once
+git subtree pull --prefix=vendor/lib https://example.com/lib.git v1.3   # updates
+git subtree push --prefix=vendor/lib https://example.com/lib.git my-fix # changes back
+```
+
+Commit your changes to `vendor/lib` like any others; `push` splits them out into commits on top of
+the project's history. With `--squash`, `add` and `pull` bring in one commit instead of the
+project's history; `--message` sets the message of the merge.
+
+## Without merge commits
+
+```sh
+git subtree add  --detached --prefix=vendor/lib https://example.com/lib.git v1.2
+git subtree pull --detached --prefix=vendor/lib https://example.com/lib.git v1.3
+git config subtree.detached true      # the default for this repository; --no-detached overrides
+```
+
+A detached add or merge is a single-parent commit. Its message names the project's commit and
+carries what a split needs of it, so `split` and `push` work on any clone, also a fresh one. On
+conflicts, `pull` stops like `git merge --squash`: resolve them, `git add`, and `git commit`. Messages
+above 10 MiB of objects are refused (`subtree.detachedPackLimit`). `--squash` and `split --rejoin`
+don't work with detached subtrees. `git subtree unpack [--prefix=<prefix>]` restores the project's
+commits by hand, `unpack --stdout <commit>` prints the objects of one as a pack. Git's own
+`git subtree` doesn't understand detached commits.
+
+## The cache
+
+The cache lives in `.git/subtree-cache/`. A ref per cache, `refs/subtree-cache/<name>`, keeps the
+split commits from git's gc in its reflog, for 30 days after the last split by default; `git log
+--all` doesn't show them.
+
+```sh
+git config 'gc.refs/subtree-cache/*.reflogExpireUnreachable' never   # keep them for good
+git subtree drop-cache [--prefix=<prefix>]                           # remove the cache
+git subtree split --prefix=docs --no-cache                           # split all again
+```
+
+## Options
+
+| Option | Commands | Effect |
+|---|---|---|
+| `-P`, `--prefix=<prefix>` | all | the directory of the subtree |
+| `-q`, `--quiet`, `-d`, `--debug` | all | less or more output |
+| `-S[<key-id>]`, `--gpg-sign[=<key-id>]` | all | sign the commits it makes |
+| `-b`, `--branch=<branch>` | split | create or update a branch with the split history |
+| `-f`, `--force` | split | move `--branch` also where it doesn't fast-forward |
+| `--onto=<commit>` | split | continue a history imported without `add` |
+| `--annotate=<text>` | split | put text before the messages of split commits |
+| `--rejoin`, `--ignore-joins` | split | merge the split back; ignore earlier rejoins |
+| `--no-cache` | split | rebuild the cache |
+| `--squash` | add, merge, pull | bring in one commit instead of the history |
+| `-m`, `--message=<message>` | add, merge, pull | the message of the merge |
+| `--detached` | add, merge, pull | no merge commit (default: `subtree.detached`) |
+| `--stdout` | unpack | print the pack of a detached commit |
+
+To run the tests, from this directory: `tests/bash_unit tests/test-*.sh` (needs git, optionally gpg).
+
+# How it works
 
 A subtree is a directory of the main repository (the *prefix*) whose history can also live as a
 repository of its own. `add`, `merge` and `pull` bring the other history in; `split` and `push`
@@ -477,3 +574,7 @@ commit message escapes the next character), the word splitting of `-S<key>` and 
 errors of `gst.__find_latest_squash` in a rejoin, which stop only its subshell. The cache directory
 of the original was one per run (`subtree-cache/<pid>`) and never removed; this one is reused, and
 pruned.
+
+# License
+
+GPL-2.0, see [COPYING](COPYING).
