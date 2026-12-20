@@ -97,6 +97,7 @@ gst.__normalize_args() {
     spec+=" options for 'split' (also: 'push')$nl"
     spec+="annotate=     add a prefix to commit message of new commits$nl"
     spec+="b,branch!=    create a new branch from the split subtree$nl"
+    spec+="f,force       move --branch even where it doesn't fast-forward$nl"
     spec+="cache         use the cache of earlier splits (default)$nl"
     spec+="ignore-joins  ignore prior --rejoin commits$nl"
     spec+="onto=         try connecting new tree to an existing one$nl"
@@ -124,8 +125,8 @@ gst.__normalize_args() {
 # and --rejoin first, which decide the options allowed, for clearer errs.
 # $1: Name of the result dict holding the args: the command, rejoin, and the
 #   number of args up to and with the command (count). [quiet, debug, prefix,
-#   branch, onto, ignore_joins, no_cache, annotate, squash, message, gpg_sign,
-#   detached (true, false or empty), stdout]
+#   branch, force, onto, ignore_joins, no_cache, annotate, squash, message,
+#   gpg_sign, detached (true, false or empty), stdout]
 # ${@:2}: normalized arguments
 gst.parse_args() {
     local -n __dic_ref="$1"
@@ -171,6 +172,8 @@ gst.parse_args() {
         --annotate=*) gst.__set_option split annotate "${opt#*=}" ;;
         --no-annotate) gst.__set_option split annotate ;;
         --branch=*) gst.__set_option split branch "${opt#*=}" ;;
+        --force) gst.__set_option split force 1 ;;
+        --no-force) gst.__set_option split force ;;
         --onto=*) gst.__set_option split onto "${opt#*=}" ;;
         --no-onto) gst.__set_option split onto ;;
         --rejoin | --no-rejoin) gst.__set_option split ;;
@@ -1389,15 +1392,19 @@ gst.split() {
         [[ -z "$squash" ]] || gst.merge "$options" "$latest_new" >&2 ||
             exit $?
     }
-    # Create or move the branch, only along its own history
+    # Create or move the branch, only along its own history unless --force,
+    # e.g. after a reset of the main history
     local branch="${__opts_ref[branch]}"
     [[ -z "$branch" ]] || {
         local action='Created'
         ! gst.__rev_exists "refs/heads/$branch" || {
-            git merge-base --is-ancestor "$branch" "$latest_new" ||
-                gst.crt "fatal: branch '$branch' is not an ancestor of" \
-                    "commit '$latest_new'."
             action='Updated'
+            git merge-base --is-ancestor "$branch" "$latest_new" ||
+                action='Reset'
+            [[ "$action" != Reset || -n "${__opts_ref[force]}" ]] ||
+                gst.crt "fatal: branch '$branch' is not an ancestor of" \
+                    "commit '$latest_new'."$'\n'"hint: use --force to move" \
+                    "the branch anyway."
         }
         git update-ref -m 'subtree split' "refs/heads/$branch" \
             "$latest_new" || exit $?
@@ -1626,7 +1633,11 @@ gst.push() {
     printf '%s\n' "git push using:  $repository $refspec"
     localrev=$(gst.split "$1" "$localrev_presplit" "$repository") ||
         gst.crt
-    git push "$repository" "$localrev":"refs/heads/$remoteref"
+    # Force the push with a `+` before the refspec, which the original took
+    # but dropped
+    local force=''
+    [[ "$3" != +* ]] || force=+
+    git push "$repository" "$force$localrev":"refs/heads/$remoteref"
 }
 
 gst.main "$@"

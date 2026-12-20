@@ -392,3 +392,18 @@ test_push_after_annotated_tag_was_added_merged_with_squash_pre_v2() {
     git -C "$test_count-clone" subtree push --prefix="sub" \
         "../$test_count-sub" from-mainline || fail
 } >&"$_OUT" 2>&1
+
+# Force a push that doesn't fast-forward with a `+` before the refspec
+test_push_plus_forces() {
+    __test.create_repo repo || fail
+    git init -q --bare up.git || fail
+    cd repo || fail
+    __test.create_commit . lib/one || fail
+    __test.create_commit . lib/two || fail
+    git subtree push -q --prefix=lib ../up.git main || fail
+    git reset -q --hard HEAD~1 || fail
+    __test.create_commit . lib/other || fail
+    assert_fails "git subtree push -q --prefix=lib ../up.git main"
+    assert "git subtree push -q --prefix=lib ../up.git +main"
+    assert_equals lib/other "$(git -C ../up.git log -1 --format=%s main)"
+} >&"$_OUT" 2>&1

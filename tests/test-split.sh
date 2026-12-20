@@ -510,3 +510,24 @@ test_split_after_annotated_tag_was_added_merged_with_squash_pre_v() {
     git -C "$test_count-clone" subtree split --prefix="sub" HEAD \
         "../$test_count-sub" || fail
 } >&"$_OUT" 2>&1
+
+# Move --branch back after a reset of the main history only with --force
+test_split_branch_force() {
+    local old='' new=''
+    __test.create_repo repo || fail
+    cd repo || fail
+    __test.create_commit . lib/one || fail
+    __test.create_commit . lib/two || fail
+    __test.create_commit . lib/three || fail
+    old="$(git subtree split -q --prefix=lib --branch=split)" || fail
+    git reset -q --hard HEAD~2 || fail
+    git subtree split -q --prefix=lib --branch=split 2>err
+    assert_status_code 1 "git subtree split -q --prefix=lib --branch=split"
+    assert "grep -q 'hint: use --force' err"
+    assert_equals "$old" "$(git rev-parse split)"
+    new="$(git subtree split --prefix=lib --branch=split --force 2>err)" ||
+        fail
+    assert_equals "$new" "$(git rev-parse split)"
+    assert "grep -q \"Reset branch 'split'\" err"
+    assert_fails "git merge-base --is-ancestor $old $new"
+} >&"$_OUT" 2>&1
