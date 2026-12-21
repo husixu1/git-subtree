@@ -296,3 +296,150 @@ test_pull_already_merged() {
     assert "grep -q 'Already up to date.' err"
     assert_equals "$head" "$(git rev-parse HEAD)"
 } >&"$_OUT" 2>&1
+
+# Change lib/ in the last commit, like an accidental `git commit --amend`.
+__test.amend_lib() {
+    echo amended >lib/a || return 1
+    git commit -q -a --amend --no-edit
+}
+
+# Refuse to split a detached commit whose subtree was changed afterwards
+test_refuse_amended() {
+    local split='' type=''
+    for type in add merge; do
+        __test.start_main "$type" --detached >/dev/null 2>&1 || fail
+        (
+            cd "$type" || exit 1
+            # Go back to the add, or go on to a merge
+            [[ "$type" != add ]] || git reset -q --hard HEAD~2 || exit 1
+            # Merge cleanly to a tree that differs from s3: lib/c is ours
+            [[ "$type" != merge ]] || __test.change_upstream .. b s3 ||
+                exit 1
+            [[ "$type" != merge ]] ||
+                git subtree pull -P lib --detached ../up.git main || exit 1
+            split="$(git subtree split -q -P lib)" || exit 1
+            # A changed message is fine, also with text below the trailers
+            git commit -q --amend -m "$(git log -1 --format=%B)" \
+                -m 'More text' || exit 1
+            test "$(git log -1 --format='%T %P' "$split")" = \
+                "$(git log -1 --format='%T %P' \
+                    "$(git subtree split -q -P lib)")" || exit 1
+            __test.amend_lib || exit 1
+            __test.must_fail git subtree split -q -P lib 2>err || exit 1
+            grep "in detached commit $(git rev-parse HEAD) was changed" \
+                err || exit 1
+            # Accept it explicitly, on top of the subtree
+            split="$(git subtree split -q -P lib --allow-modified)" ||
+                exit 1
+            test "$(git show "$split:a")" = amended
+        ) >/dev/null 2>&1 || fail "$type"
+    done
+} >&"$_OUT" 2>&1
+
+# Leave a fresh clone alone when an amend took objects that a pack relied on
+test_incomplete_pack() {
+    __test.start_main main --detached >/dev/null 2>&1 || fail
+    git -C main reset -q --hard HEAD~2 || fail
+    (
+        cd main || exit 1
+        __test.amend_lib
+    ) || fail
+    git clone -q --no-local main clone || fail
+    cd clone || fail
+    git subtree split -q -P lib --allow-modified 2>err
+    assert "grep -q 'is damaged or lacks objects' err"
+    assert_fails "test -e .git/shallow"
+    assert_equals "" "$(git fsck --no-progress --lost-found)"
+    # The hint: with the subtree commit fetched, it works
+    git fetch -q ../up.git main || fail
+    assert "git subtree split -q -P lib --allow-modified"
+} >&"$_OUT" 2>&1
+
+# Seal an amended commit, and keep all else of it, for any clone
+test_seal() {
+    local split=''
+    __test.start_main main --detached >/dev/null 2>&1 || fail
+    cd main || fail
+    git reset -q --hard HEAD~2 || fail
+    __test.amend_lib || fail
+    GIT_AUTHOR_NAME=other git commit -q --amend --reset-author -m \
+        "$(git log -1 --format=%B)"$'\nReviewed-by: x' || fail
+    echo staged >m || fail
+    git add m || fail
+    git subtree seal || fail
+    assert_equals "M  m" "$(git status --short)"
+    git reset -q --hard || fail
+    assert_equals other "$(git log -1 --format=%an)"
+    assert "git log -1 --format=%B | grep -qx 'Reviewed-by: x'"
+    assert_equals "$(git rev-parse HEAD:lib)" "$(git log -1 \
+        --format='%(trailers:key=git-subtree-tree,valueonly,separator=)')"
+    split="$(git subtree split -q -P lib)" || fail
+    git clone -q --no-local . ../clone || fail
+    cd ../clone || fail
+    assert_equals "$split" "$(git subtree split -q -P lib)"
+    assert "git fsck --no-progress"
+    assert "git gc -q"
+    # Change nothing the second time, nor in other commits
+    split="$(git rev-parse HEAD)" || fail
+    git subtree seal || fail
+    assert_equals "$split" "$(git rev-parse HEAD)"
+    __test.change m m3 'change main' || fail
+    split="$(git rev-parse HEAD)" || fail
+    git subtree seal || fail
+    assert_equals "$split" "$(git rev-parse HEAD)"
+} >&"$_OUT" 2>&1
+
+# Seal the merges of a rebase that drops a change of the subtree
+test_seal_in_rebase() {
+    __test.create_main main --detached >/dev/null 2>&1 || fail
+    cd main || fail
+    # Drop `change lib`, the third commit
+    git rebase -q --onto HEAD~4 HEAD~3 || fail
+    assert_fails "git subtree split -q -P lib"
+    git rebase -q --exec 'git subtree seal' HEAD~2 || fail
+    assert "git subtree split -q -P lib"
+    git clone -q --no-local . ../clone || fail
+    assert "git -C ../clone subtree split -q -P lib"
+    assert "git -C ../clone fsck --no-progress"
+} >&"$_OUT" 2>&1
+
+# Carry all objects for any resolution of a conflict
+test_conflict_changes_other_files() {
+    local split=''
+    __test.start_main main --detached >/dev/null 2>&1 || fail
+    cd main || fail
+    __test.change lib/a mine 'change a' || fail
+    (
+        cd ../sub || exit 1
+        __test.change dir/new new new || exit 1
+        __test.change b theirs b || exit 1
+    ) || fail
+    __test.change_upstream .. a s3 || fail
+    git subtree pull -q -P lib --detached ../up.git main
+    echo resolved >lib/a || fail
+    git checkout HEAD -- lib/b || fail
+    git rm -q -r -f lib/dir || fail
+    git add lib || fail
+    git commit -q --no-edit || fail
+    split="$(git subtree split -q -P lib)" || fail
+    git clone -q --no-local . ../clone || fail
+    cd ../clone || fail
+    assert_equals "$split" "$(git subtree split -q -P lib)"
+    assert "git fsck --no-progress"
+    assert "git gc -q"
+} >&"$_OUT" 2>&1
+
+# Split a repository that merges, under the same prefix, the split history of
+# one with detached subtrees: its copies must not look like detached commits
+test_split_after_merge_of_copies() {
+    local split=''
+    __test.create_main main --detached >/dev/null 2>&1 || fail
+    split="$(git -C main subtree split -q -P lib)" || fail
+    assert_fails "git -C main log --format=%B $split | grep subtree-tree"
+    git -C main push -q ../up.git "$split:main" || fail
+    git init -q other || fail
+    cd other || fail
+    __test.change m m1 m1 || fail
+    git subtree add -q -P lib ../up.git main || fail
+    assert_equals "$split" "$(git subtree split -q -P lib)"
+} >&"$_OUT" 2>&1
