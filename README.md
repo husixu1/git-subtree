@@ -84,6 +84,16 @@ don't work with detached subtrees. `git subtree unpack [--prefix=<prefix>]` rest
 commits by hand, `unpack --stdout <commit>` prints the objects of one as a pack. Git's own
 `git subtree` doesn't understand detached commits.
 
+Don't change the subtree in a detached commit, e.g. with `git commit --amend`: commit changes
+separately. `split`, `push`, `pull` and `merge` stop when they find one that was changed. If the change
+is intended, or a rebase made it, renew the commit:
+
+```sh
+git subtree seal                                    # the last commit
+git rebase --exec 'git subtree seal' <commit>^      # all since <commit>
+git subtree split --prefix=vendor/lib --allow-modified   # or accept it, e.g. if it is published
+```
+
 ## The cache
 
 The cache lives in `.git/subtree-cache/`. A ref per cache, `refs/subtree-cache/<name>`, keeps the
@@ -109,6 +119,7 @@ git subtree split --prefix=docs --no-cache                           # split all
 | `--annotate=<text>` | split | put text before the messages of split commits |
 | `--rejoin`, `--ignore-joins` | split | merge the split back; ignore earlier rejoins |
 | `--no-cache` | split | rebuild the cache |
+| `--allow-modified` | split | accept detached commits whose subtree was changed |
 | `--squash` | add, merge, pull | bring in one commit instead of the history |
 | `-m`, `--message=<message>` | add, merge, pull | the message of the merge |
 | `--detached` | add, merge, pull | no merge commit (default: `subtree.detached`) |
@@ -529,6 +540,7 @@ UEFDSwAAAAIAAAABnQt4nJXLQQqDMBBA0X1OkX0pJJMxiVBKr5LMjChoIlHB4xfP0OX/8EA…
 
 git-subtree-dir: lib
 git-subtree-parent: 3f2a…
+git-subtree-tree: 91bc…
 ```
 
 The pack sits before the trailers, not in one: git parses trailers in time quadratic in their size,
@@ -548,21 +560,31 @@ flowchart LR
   subtree commit, two histories with a real merge base (the last commit merged, or one pushed since).
   It puts the result into the prefix, and commits it with HEAD as its only parent. On conflicts it
   stages them with `update-index --index-info`, puts the message into `SQUASH_MSG`, and stops: a plain
-  `git commit` then makes the detached commit.
+  `git commit` then makes the detached commit. As the resolution isn't known yet, its pack relies only
+  on the objects of the parent's subtree, and it has no `git-subtree-tree`; `git subtree seal` adds it.
+- **The recorded tree.** `git-subtree-tree` has the hash of the subtree in the commit. When split
+  processes a detached commit, `gst.__check_sealed_tree` compares it with the actual one, and stops if
+  they differ: the split history would get an extra commit for the change, and the pack, which leaves
+  out what the subtree has, may lack objects in other clones. Changes of the message pass; text added
+  below the trailers doesn't hide them. Commits split already come from the cache, unchecked.
+- **`git subtree seal`** writes a new pack and tree into the message of HEAD, and changes nothing else.
+  It skips other commits, so that `git rebase --exec` can run it on all.
 - **Adds** carry only `git-subtree-dir` and `git-subtree-parent`, no mainline trailer, which a rebase
   would make wrong.
 - **Shallow marks** must stay while a ref reaches a split commit built on the marked commit: without
   them, `fsck` reports a broken link and `gc` aborts. Split adds them when it restores commits, and
   drops those whose history became complete, e.g. after `git fetch --unshallow <upstream>`. A plain
   fetch into a repository with marks doesn't deepen them.
-- **Copies** of detached commits leave the pack out (`gst.__print_message_without_pack`), so it never
-  reaches the split history or upstream.
+- **Restoring** unpacks into a quarantine first and checks that the trees are whole, so a pack that
+  lacks objects stops split without leaving the clone broken. Fetching the subtree commit helps then.
+- **Copies** of detached commits leave out the pack and `git-subtree-tree`
+  (`gst.__print_message_without_pack`), so they never reach the split history or upstream.
 - **`git subtree unpack [-P <prefix>] [<commit>...]`** restores the subtree commits of the detached
   commits given, or of all in HEAD's history, as split does; with `--stdout` it prints the pack of
   one, for `git index-pack --stdin` or inspection.
 - **Refused:** `--squash` and `split --rejoin` with detached subtrees.
 - **Speed:** without detached commits, a split costs one `git log` more. A fresh clone with 100
-  detached merges restores them once in its first split, 1.5 s more; later splits are as fast as
+  detached merges restores them once in its first split, about 3 s more; later splits are as fast as
   usual. Each 10 MB of packs in the history adds about 0.1 s per `git log --grep`, three per split.
 - **git's own `git subtree`** doesn't know detached commits: on a fresh clone it can't split adds, and
   it leaves merged subtree commits out of the split history, so that a push fails as a non-fast-forward.
