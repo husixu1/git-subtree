@@ -260,3 +260,28 @@ test_drop_cache() {
     assert_fails "git cat-file -e $split"
     assert_fails "git cat-file -e $split2"
 } >&"$_OUT" 2>&1
+
+# Share the cache between worktrees, which share the refs that keep it
+test_cache_shared_by_worktrees() {
+    __test.create_history repo 6 || fail
+    cd repo || fail
+    __test.split >/dev/null || fail
+    git worktree add -q ../other || fail
+    cd ../other || fail
+    assert_equals 0 "$(__test.count_processed)"
+    assert "__test.check_same_as_full"
+} >&"$_OUT" 2>&1
+
+# Find the same cache under any locale
+test_cache_key_ignores_locale() {
+    local locale=''
+    locale="$(locale -a 2>/dev/null | grep -im1 '^en_us\.utf-\?8$')"
+    # Pass where the locale isn't installed
+    [[ -n "$locale" ]] || return 0
+    __test.create_history repo 6 || fail
+    cd repo || fail
+    git subtree split -q --prefix=lib --rejoin >/dev/null 2>&1 || fail
+    __test.commit lib/after || fail
+    __test.split >/dev/null || fail
+    assert_equals 0 "$(LC_ALL="$locale" __test.count_processed)"
+} >&"$_OUT" 2>&1

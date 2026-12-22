@@ -107,8 +107,8 @@ gst.__normalize_args() {
     spec+="squash        merge subtree changes as a single commit$nl"
     spec+="detached      merge without a merge commit (default:"
     spec+=" subtree.detached)$nl"
-    spec+="e,edit        edit the commit message, for 'add', 'merge' and"
-    spec+=" 'pull' (default in a terminal without -m)$nl"
+    spec+="e,edit        edit the commit message (default: in a terminal,"
+    spec+=" without -m)$nl"
     spec+="m,message!=   use the given message as the commit message for the"
     spec+=" merge commit$nl"
     spec+="S,gpg-sign?key-id   GPG-sign commits. The keyid argument is optional"
@@ -265,8 +265,11 @@ gst.main() {
     # Remove the temporary files of any command when the script ends
     trap 'rm -rf -- "${GIT_DIR:?}/subtree-tmp.$$"' EXIT
 
-    # Drop a slash at the end of the prefix
+    # Drop a slash at the end of the prefix, and `./` before and inside it,
+    # which git takes for no path
     [[ -z "$prefix" ]] || opts[dir]="$(dirname "$prefix/.")"
+    while [[ "${opts[dir]}" == ./?* ]]; do opts[dir]="${opts[dir]#./}"; done
+    opts[dir]="${opts[dir]//\/.\//\/}"
     gst.dbg "command: {${opts[command]}}"
     gst.dbg "quiet: {${opts[quiet]}}"
     gst.dbg "dir: {${opts[dir]}}"
@@ -302,8 +305,22 @@ gst.__cache_dir() {
     for oldrev in "${!split_cache[@]}"; do
         entries+="$oldrev ${split_cache[$oldrev]}"$'\n'
     done
-    entries_key=$(sort <<<"$entries" | git hash-object --stdin) || exit
-    __res_ref="$GIT_DIR/subtree-cache/$options_key-$entries_key"
+    # Sort bytewise: the key must not depend on the locale
+    entries_key=$(LC_ALL=C sort <<<"$entries" | git hash-object --stdin) ||
+        exit
+    local root=''
+    gst.__cache_root root
+    __res_ref="$root/$options_key-$entries_key"
+}
+
+# Get the directory of all caches: in the common git directory, so that all
+# worktrees share them, as they share the refs that keep the split commits.
+# $1: name of the result variable holding the directory
+gst.__cache_root() {
+    local -n __res_ref="$1"
+    local common=''
+    common=$(git rev-parse --git-common-dir) || exit
+    __res_ref="$common/subtree-cache"
 }
 
 # Find which objects exist, with one call of git.
@@ -1749,8 +1766,8 @@ gst.drop_cache() {
     local -n __opts_ref="$1"
     shift
     [[ $# -eq 0 ]] || gst.crt "drop-cache takes no arguments"
-    local root="$GIT_DIR/subtree-cache" dir="${__opts_ref[dir]}" cache=''
-    local cache_dir='' ref=''
+    local root='' dir="${__opts_ref[dir]}" cache='' cache_dir='' ref=''
+    gst.__cache_root root
     # Find the caches of the subtree by the prefix that split saved. Take
     # those of older versions too, which lack it: they only cost a split.
     local -a caches=()

@@ -134,3 +134,14 @@ test_add_subproj_as_subtree_into_sub_dir_with_squash_and_prefix_a() {
             "Added subproject with squash" || exit 1
     ) || fail
 } >&"$_OUT" 2>&1
+
+# Take a prefix given as ./<dir> as <dir>, for git and the trailers
+test_add_dot_slash_prefix() {
+    __test.create_repo sub || fail
+    __test.create_commit sub sub1 || fail
+    __test.create_commit . main1 || fail
+    assert "git subtree add --prefix=./lib/./a ./sub HEAD"
+    assert "git cat-file -e HEAD:lib/a/sub1"
+    assert "git log -1 --format=%B | grep -qx 'git-subtree-dir: lib/a'"
+    assert "git subtree split --prefix=./lib/a"
+} >&"$_OUT" 2>&1
