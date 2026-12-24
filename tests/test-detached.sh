@@ -443,3 +443,369 @@ test_split_after_merge_of_copies() {
     git subtree add -q -P lib ../up.git main || fail
     assert_equals "$split" "$(git subtree split -q -P lib)"
 } >&"$_OUT" 2>&1
+
+# SPLIT COMMITS RECORDED IN MESSAGES ==========================================
+
+# Create a library lib with commits that a split drops or can't copy: empty
+# ones, a merge that could fast-forward, a signature and another encoding.
+__test.create_library() {
+    git init -q lib || return 1
+    (
+        cd lib || exit 1
+        __test.tick
+        git commit -q --allow-empty -m init || exit 1
+        __test.change a 1 one || exit 1
+        __test.tick
+        git commit -q --allow-empty -m empty || exit 1
+        git checkout -q -b side || exit 1
+        __test.change b 1 'on side' || exit 1
+        git checkout -q main || exit 1
+        __test.tick
+        git merge -q --no-ff -m 'no-ff' side || exit 1
+        local tree='' commit=''
+        tree="$(git rev-parse 'HEAD^{tree}')" || exit 1
+        # End the message without a line break, after bytes of Latin-1
+        commit="$(printf '%s\n' "tree $tree" "parent $(git rev-parse HEAD)" \
+            'author A <a@b> 1000000000 +0530' \
+            'committer C <c@d> 1000000001 -0800' 'encoding ISO-8859-1' \
+            'gpgsig -----BEGIN PGP SIGNATURE-----' ' ' ' abc=' \
+            ' -----END PGP SIGNATURE-----' '' $'caf\xe9\n\n\n# x  ' |
+            head -c -1 | git hash-object -t commit -w --stdin)" || exit 1
+        git reset -q --hard "$commit" || exit 1
+        __test.change a 2 last
+    )
+}
+
+# Make each commit of lib one of a new repository proj, under lib/, with
+# another author and message, and record the original in it.
+__test.adopt_library() {
+    git init -q proj || return 1
+    (
+        cd proj || exit 1
+        git fetch -q ../lib main || exit 1
+        local -A adopted=()
+        local commit='' parent='' new='' tree=''
+        local -a parents=()
+        while read -r commit; do
+            parents=()
+            for parent in $(git rev-parse "$commit^@"); do
+                parents+=(-p "${adopted[$parent]}")
+            done
+            git read-tree --empty || exit 1
+            git read-tree --prefix=lib/ "$commit" || exit 1
+            tree="$(git write-tree)" || exit 1
+            __test.tick
+            new="$(git commit-tree "$tree" "${parents[@]}" -m other)" ||
+                exit 1
+            git reset -q --hard "$new" || exit 1
+            git subtree seal -q -P lib "$commit" || exit 1
+            adopted["$commit"]="$(git rev-parse HEAD)"
+        done < <(git rev-list --topo-order --reverse FETCH_HEAD)
+    )
+}
+
+# Split into the very commits that seal recorded, also in a fresh clone
+test_split_recorded_commits() {
+    local tip=''
+    __test.create_library >/dev/null 2>&1 || fail
+    tip="$(git -C lib rev-parse main)" || fail
+    __test.adopt_library >/dev/null 2>&1 || fail
+    assert_equals "$tip" "$(git -C proj subtree split -q -P lib)"
+    git clone -q --no-local proj clone || fail
+    cd clone || fail
+    assert_fails "git cat-file -e $tip"
+    assert_equals "$tip" "$(git subtree split -q -P lib)"
+    assert "git fsck --no-progress"
+    assert_fails "test -e .git/shallow"
+    # Go on from there with ordinary commits
+    __test.change lib/a 3 more || fail
+    assert_equals "$tip" "$(git rev-parse "$(git subtree split -q -P lib)^")"
+} >&"$_OUT" 2>&1
+
+# Keep the split through a rebase that changes authors, dates and messages
+test_split_recorded_after_rewrite() {
+    local tip=''
+    __test.create_library >/dev/null 2>&1 || fail
+    tip="$(git -C lib rev-parse main)" || fail
+    __test.adopt_library >/dev/null 2>&1 || fail
+    cd proj || fail
+    # shellcheck disable=SC1003,SC2016 # a script
+    printf '%s\n' '#!/bin/bash' 'message="$(git log -1 --format=%B)"' \
+        'git commit -q --amend --allow-empty --author="X <x@y>" \' \
+        '    -m "new $message"' >../reword || fail
+    chmod +x ../reword || fail
+    __test.tick
+    git rebase -q --root --rebase-merges --exec "$PWD/../reword" \
+        >/dev/null 2>&1 || fail
+    assert_equals "new other" "$(git log -1 --format=%s)"
+    assert_equals "X" "$(git log -1 --format=%an)"
+    assert_equals "$tip" "$(git subtree split -q -P lib)"
+} >&"$_OUT" 2>&1
+
+# Keep the split commit of a merge when the merge gets another message
+test_reword_merge() {
+    local split='' message='' plain='' date=''
+    __test.create_main main --detached >/dev/null 2>&1 || fail
+    cd main || fail
+    split="$(git subtree split -q -P lib)" || fail
+    git reset -q --hard HEAD^ || fail
+    # Record the same commit that split makes without the trailer
+    message="$(git log -1 --format=%B)" || fail
+    assert_matches "git-subtree-commit: $(git rev-parse "$split^")" "$message"
+    date="$(git log -1 --format=%aD)" || fail
+    export GIT_AUTHOR_DATE="$date" GIT_COMMITTER_DATE="$date"
+    plain="$(grep -v '^git-subtree-commit' <<<"$message" |
+        git commit-tree 'HEAD^{tree}' -p HEAD^)" || fail
+    assert_equals "$(git rev-parse "$split^")" \
+        "$(git subtree split -q -P lib --no-cache "$plain")"
+    __test.tick
+    git commit -q --amend --author='X <x@y>' -m "new ${message}" || fail
+    cd .. || fail
+    git clone -q --no-local main clone || fail
+    cd clone || fail
+    assert_equals "$(git -C ../main rev-parse "$split^")" \
+        "$(git subtree split -q -P lib)"
+    assert "git fsck --no-progress"
+} >&"$_OUT" 2>&1
+
+# Record nothing where split takes the merged commit itself
+test_merge_fast_forward_records_nothing() {
+    git init -q main || fail
+    cd main || fail
+    __test.change m m1 m1 || fail
+    git subtree add -q -P lib --detached ../up.git main || fail
+    __test.change_upstream .. a s3 >/dev/null 2>&1 || fail
+    git subtree pull -q -P lib --detached ../up.git main || fail
+    assert_not_matches "git-subtree-commit" "$(git log -1 --format=%B)"
+    assert_equals "$(git -C ../up.git rev-parse main)" \
+        "$(git subtree split -q -P lib)"
+} >&"$_OUT" 2>&1
+
+# Leave the split commit out of what unpack restores: its parents may lack
+test_unpack_without_split_commit() {
+    local split=''
+    __test.create_main main --detached >/dev/null 2>&1 || fail
+    split="$(git -C main log -1 --skip=1 \
+        --format='%(trailers:key=git-subtree-commit,valueonly)' | head -1)"
+    git clone -q --no-local main clone || fail
+    cd clone || fail
+    assert "git subtree unpack"
+    assert_fails "git cat-file -e $split"
+    assert "git fsck --no-progress"
+} >&"$_OUT" 2>&1
+
+# Keep author and message in a split commit after its files were changed
+test_seal_changed_recorded_commit() {
+    local tip='' split='' content=''
+    __test.create_library >/dev/null 2>&1 || fail
+    __test.adopt_library >/dev/null 2>&1 || fail
+    tip="$(git -C lib rev-parse main^)" || fail
+    git clone -q --no-local proj clone || fail
+    cd clone || fail
+    git reset -q --hard HEAD^ || fail
+    echo changed >lib/a || fail
+    git commit -q -a --amend --no-edit || fail
+    assert_fails "git subtree split -q -P lib"
+    split="$(git subtree split -q -P lib --allow-modified)" || fail
+    assert_equals A "$(git log -1 --format=%an "$split")"
+    assert "git subtree seal"
+    split="$(git subtree split -q -P lib)" || fail
+    content="$(git cat-file commit "$split" | tr -d '\0')" || fail
+    assert_matches "author A <a@b> 1000000000 .0530" "$content"
+    assert_not_matches "PGP" "$content"
+    assert_equals "$(git -C ../lib rev-parse "$tip^")" \
+        "$(git rev-parse "$split^")"
+    assert_equals "HEAD is sealed already." "$(git subtree seal)"
+} >&"$_OUT" 2>&1
+
+# Warn once when the history before recorded commits changed
+test_warn_about_changed_parents() {
+    local split='' upper='' tip=''
+    __test.create_library >/dev/null 2>&1 || fail
+    __test.adopt_library >/dev/null 2>&1 || fail
+    cd proj || fail
+    # Take the last two commits onto one that has other files elsewhere
+    upper="$(git rev-parse HEAD~2)" || fail
+    tip="$(git rev-parse HEAD)" || fail
+    git reset -q --hard "$upper" || fail
+    __test.change lib/z z 'between' || fail
+    git rm -q lib/z || fail
+    git commit -q -m 'between 2' || fail
+    git cherry-pick --allow-empty --keep-redundant-commits \
+        "$upper..$tip" >/dev/null 2>&1 || fail
+    split="$(git subtree split -q -P lib 2>../err)" || fail
+    assert_equals 1 "$(grep -c "^warning: commit" ../err)"
+    assert_equals "last" "$(git log -1 --format=%s "$split")"
+} >&"$_OUT" 2>&1
+
+# Refuse to record commits that can't be the split commit of HEAD
+test_seal_refuses() {
+    __test.create_main main --detached >/dev/null 2>&1 || fail
+    cd main || fail
+    local head='' split=''
+    head="$(git rev-parse HEAD)" || fail
+    split="$(git subtree split -q -P lib)" || fail
+    assert_matches "must provide the --prefix" \
+        "$(git subtree seal "$split" 2>&1)"
+    assert_matches "differ from 'lib' in HEAD" \
+        "$(git subtree seal -P lib "$split^" 2>&1)"
+    assert_matches "does not refer to a commit" \
+        "$(git subtree seal -P lib none 2>&1)"
+    assert_equals "$head" "$(git rev-parse HEAD)"
+    assert "git subtree seal -P lib $split"
+    assert_matches "detached commit of 'lib' already" \
+        "$(git subtree seal -P other "$split" 2>&1)"
+    assert_equals "$split" "$(git subtree split -q -P lib)"
+} >&"$_OUT" 2>&1
+
+# Take the last of detached commits squashed into one, and its pack
+test_split_squashed_detached() {
+    local split='' message=''
+    __test.create_library >/dev/null 2>&1 || fail
+    __test.adopt_library >/dev/null 2>&1 || fail
+    message="$(git -C proj log -2 --reverse --format=%B)" || fail
+    git -C proj reset -q --soft HEAD~2 || fail
+    git -C proj commit -q -m "$message" || fail
+    git clone -q --no-local proj clone || fail
+    cd clone || fail
+    split="$(git subtree split -q -P lib)" || fail
+    assert_equals last "$(git log -1 --format=%B "$split")"
+    assert_equals "HEAD is sealed already." "$(git subtree seal)"
+    # Copy the commit itself without the trailers, but leave out the packs
+    message="$(git log -1 --format=%B | grep -v '^git-subtree-commit')" ||
+        fail
+    git commit -q --amend -m "$message" || fail
+    split="$(git subtree split -q -P lib)" || fail
+    assert_equals other "$(git log -1 --format=%s "$split")"
+    assert_not_matches "SUBTREE PACK|git-subtree-commit" \
+        "$(git log -1 --format=%B "$split")"
+} >&"$_OUT" 2>&1
+
+# Copy a message as it is that only shows an example of a pack
+test_split_keeps_example_of_pack() {
+    local message=''
+    message=$'docs\n\n-----BEGIN GIT SUBTREE PACK 284-----\nUEFD\n'
+    message+=$'-----END GIT SUBTREE PACK-----\n\ngit-subtree-dir: x\n'
+    message+=$'git-subtree-tree: 91bc'
+    git init -q main || fail
+    cd main || fail
+    __test.change lib/a 1 "$message" || fail
+    assert_equals "$message" \
+        "$(git log -1 --format=%B "$(git subtree split -q -P lib)")"
+} >&"$_OUT" 2>&1
+
+# Stop where the pack with the split commit is damaged, and name the way out
+test_damaged_recorded_pack() {
+    local message='' tip=''
+    __test.create_library >/dev/null 2>&1 || fail
+    __test.adopt_library >/dev/null 2>&1 || fail
+    tip="$(git -C lib rev-parse main)" || fail
+    message="$(git -C proj log -1 --format=%B | sed 's/^UEFD/UUUU/')" || fail
+    git -C proj commit -q --amend -m "$message" || fail
+    git clone -q --no-local proj clone || fail
+    cd clone || fail
+    assert_matches "can't read the split commit $tip" \
+        "$(git subtree split -q -P lib 2>&1)"
+    # Copy the commit itself without the trailer
+    git commit -q --amend -m "$(grep -v git-subtree-commit \
+        <<<"$message")" || fail
+    assert_equals "$(git -C ../lib rev-parse main^)" \
+        "$(git rev-parse "$(git subtree split -q -P lib)^")"
+} >&"$_OUT" 2>&1
+
+# Move a library into a directory with the commands of the README, and split
+# it into its own commits again. Pass without git filter-repo.
+test_move_library_with_filter_repo() {
+    git filter-repo --version >/dev/null 2>&1 || return 0
+    local tip='' other='' old='' new=''
+    __test.create_library >/dev/null 2>&1 || fail
+    tip="$(git -C lib rev-parse main)" || fail
+    git clone -q --single-branch --no-tags "file://$PWD/lib" proj || fail
+    cd proj || fail
+    # Add a branch without the library, which must stay as it is
+    git checkout -q --orphan other || fail
+    git commit -q -m "other history" || fail
+    other="$(git rev-parse other)" || fail
+    git checkout -q main || fail
+    git filter-repo --force --refs HEAD --path-rename :lib/ || fail
+    while read -r old new; do
+        git checkout -q "$new" || fail
+        git subtree seal -q --prefix=lib "$old" || fail
+        git replace "$new" HEAD || fail
+    done < <(git rev-list HEAD |
+        grep -Ff - .git/filter-repo/commit-map)
+    git checkout -q main || fail
+    git filter-repo --force --refs HEAD --preserve-commit-hashes \
+        --replace-refs delete-no-add || fail
+    assert_equals "$other" "$(git rev-parse other)"
+    git clone -q --no-local . ../clone || fail
+    cd ../clone || fail
+    assert_equals "$tip" "$(git subtree split -q --prefix=lib)"
+    assert_equals "" "$(git for-each-ref refs/replace)"
+} >&"$_OUT" 2>&1
+
+# Move a library with the other way of the README, a rebase that seals
+test_move_library_with_rebase() {
+    git filter-repo --version >/dev/null 2>&1 || return 0
+    local tip='' subjects=''
+    __test.create_library >/dev/null 2>&1 || fail
+    tip="$(git -C lib rev-parse main)" || fail
+    subjects="$(git -C lib log --topo-order --format=%s main)" || fail
+    git clone -q --single-branch --no-tags "file://$PWD/lib" proj || fail
+    cd proj || fail
+    git filter-repo --force --refs HEAD --path-rename :lib/ || fail
+    cat >.git/seal.sh <<'EOF' || fail
+while read -r command first second rest; do
+    case $command in
+    p*) new=$first ;;
+    m*) new=$second ;;
+    esac
+done <.git/rebase-merge/done
+line=$(grep " $new\$" .git/filter-repo/commit-map)
+git subtree seal --prefix=lib "${line% *}"
+EOF
+    git rebase --root --rebase-merges -x 'sh .git/seal.sh' || fail
+    git clone -q --no-local . ../clone || fail
+    cd ../clone || fail
+    assert_equals "$tip" "$(git subtree split -q --prefix=lib)"
+    assert_equals "$subjects" "$(git log --topo-order --format=%s)"
+} >&"$_OUT" 2>&1
+
+# Seal only the commits of a moved library that split can't copy
+test_move_library_with_few_seals() {
+    git filter-repo --version >/dev/null 2>&1 || return 0
+    local tip='' old='' new='' files='' header='' sealed=0
+    __test.create_library >/dev/null 2>&1 || fail
+    # Sign a commit that changes files, as split can't copy that either
+    cd lib || fail
+    __test.change c 1 signed || fail
+    tip="$(git cat-file commit HEAD)" || fail
+    tip="${tip/$'\n\n'/$'\ngpgsig abc\n\n'}"
+    tip="$(git hash-object -t commit -w --stdin <<<"$tip")" || fail
+    git reset -q --hard "$tip" || fail
+    cd .. || fail
+    git clone -q --single-branch --no-tags "file://$PWD/lib" proj || fail
+    cd proj || fail
+    git filter-repo --force --refs HEAD --preserve-commit-hashes \
+        --path-rename :lib/ || fail
+    while read -r old new; do
+        files="$(git diff-tree --root --no-commit-id --name-only "$old")"
+        header="$(git cat-file commit "$old")" || fail
+        header="${header%%$'\n\n'*}"
+        [[ -z "$files" || "$header" == *$'\n'gpgsig* ]] || continue
+        git checkout -q "$new" || fail
+        git subtree seal -q --prefix=lib "$old" || fail
+        git replace "$new" HEAD || fail
+        : $((sealed += 1))
+    done < <(git rev-list HEAD |
+        grep -Ff - .git/filter-repo/commit-map)
+    # Expect the three commits without changes, the merge and the signed one
+    assert_equals 5 "$sealed"
+    git checkout -q main || fail
+    git filter-repo --force --refs HEAD --preserve-commit-hashes \
+        --replace-refs delete-no-add || fail
+    git clone -q --no-local . ../clone || fail
+    cd ../clone || fail
+    assert_equals "$tip" "$(git subtree split -q --prefix=lib)"
+    assert_equals "" "$(git for-each-ref refs/replace)"
+} >&"$_OUT" 2>&1
