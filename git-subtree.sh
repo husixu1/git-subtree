@@ -300,15 +300,14 @@ gst.__cache_dir() {
     local options_key='' entries_key='' entries='' onto='' oldrev=''
     # shellcheck disable=SC2086 # split the option like the original
     [[ -z "${__opts_ref[onto]}" ]] || onto=$(git rev-parse ${__opts_ref[onto]})
-    options_key=$(printf '%s\n' 4 "${__opts_ref[dir]}" \
+    options_key=$(printf '%s\n' 5 "${__opts_ref[dir]}" \
         "${__opts_ref[annotate]}" "${__opts_ref[gpg_sign]}" "$onto" \
         "${__opts_ref[ignore_joins]}" | git hash-object --stdin) || exit
     for oldrev in "${!__cache_ref[@]}"; do
         entries+="$oldrev ${__cache_ref[$oldrev]}"$'\n'
     done
     # Sort bytewise: the key must not depend on the locale
-    entries_key=$(LC_ALL=C sort <<<"$entries" | git hash-object --stdin) ||
-        exit
+    entries_key=$(LC_ALL=C sort <<<"$entries" | git hash-object --stdin) || exit
     local root=''
     gst.__cache_root root
     __res_ref="$root/$options_key-$entries_key"
@@ -603,10 +602,11 @@ gst.__find_latest_squash() {
 # $3: repository to fetch split commits from, may be empty
 # $4: true to take only adds, for --ignore-joins, else false
 # $5: name of the cache dict to add to
-# $6: name of the result array holding the arguments `^<commit>` for rev-list
+# $6: name of the dict of commits without the subtree to add to
+# $7: name of the result array holding the arguments `^<commit>` for rev-list
 gst.__find_existing_splits() {
-    gst.__assert test $# = 6
-    local -n __res_ref="$6"
+    gst.__assert test $# = 7
+    local -n __cache_ref="$5" __notree_ref="$6" __res_ref="$7"
     __res_ref=()
     gst.dbg "Looking for prior splits..."
     local indent=$((indent + 1))
@@ -636,10 +636,14 @@ gst.__find_existing_splits() {
             # leave the history before both out
             [[ -z "$main" || -z "$sub" ]] || {
                 gst.dbg "  Prior: $main -> $sub"
-                gst.__cache_set "$5" "$main" "$sub"
+                # The mainline commit of an add has no subtree yet. Mapped to
+                # the split, branches from there would seem to delete it.
+                ! git cat-file -e "$main:$dir" 2>/dev/null ||
+                    gst.__cache_set "$5" "$main" "$sub"
+                [[ -n "${__cache_ref[$main]}" ]] || __notree_ref["$main"]=
                 gst.__cache_set "$5" "$sub" "$sub"
-                gst.__try_remove_previous "$main" "$6"
-                gst.__try_remove_previous "$sub" "$6"
+                gst.__try_remove_previous "$main" "$7"
+                gst.__try_remove_previous "$sub" "$7"
             }
             main=
             sub=
@@ -898,6 +902,33 @@ gst.__ensure_valid_ref_format() {
         gst.crt "'$1' does not look like a ref"
 }
 
+# Tell whether a commit without the directory of the subtree is of the
+# subtree's own history, which has its files at the root, or of the main one.
+# It is of the first if one of its parents is: that is its own split commit,
+# or has the same files at the root, like a squash.
+# $1: name of the cache dict
+# $2: name of the dict of the trees of split commits, as far as known
+# ${@:3}: parents of the commit
+# return: 0 if it is of the subtree's history, 1 if of the main one
+gst.__is_subtree_history() {
+    local -n __cache_ref="$1" __trees_ref="$2"
+    local parent='' split='' tree='' split_tree='' empty_tree=''
+    for parent in "${@:3}"; do
+        split="${__cache_ref[$parent]}"
+        [[ -n "$split" ]] || continue
+        [[ "$split" != "$parent" ]] || return 0
+        # Skip an empty root, which a main history can start with too
+        [[ -n "$empty_tree" ]] || gst.__get_empty_tree empty_tree
+        gst.__get_toptree_for_commit "$parent" tree
+        [[ "$tree" != "$empty_tree" ]] || continue
+        split_tree="${__trees_ref[$split]}"
+        [[ -n "$split_tree" ]] ||
+            gst.__get_toptree_for_commit "$split" split_tree
+        [[ "$tree" != "$split_tree" ]] || return 0
+    done
+    return 1
+}
+
 # Split a commit, after the parents it needs, and cache the result.
 # $1: name of the options dict
 # $2: commit
@@ -934,6 +965,7 @@ gst.__process_split_commit() {
         gst.dbg "prior: ${exists[0]}"
         return
     }
+    [[ ! -v __notree_ref[$rev] ]] || return 0
 
     # Split the parents first, and find their split commits
     __progress_ref[created]=$((__progress_ref[created] + 1))
@@ -949,7 +981,7 @@ gst.__process_split_commit() {
     newparents="${newparents%$'\n'}"
     gst.dbg "newparents: $newparents"
 
-    # A commit without the subtree: is it a mainline one? Does it matter?
+    # Get the files of the subtree in the commit, none if it isn't there
     local tree=''
     gst.__subtree_for_commit "$rev" "${__opts_ref[dir]}" tree
     gst.dbg "tree is: $tree"
@@ -957,6 +989,11 @@ gst.__process_split_commit() {
     [[ -n "$tree" || -z "$recorded" ]] || gst.__get_empty_tree tree
     ! "$detached" || "${__opts_ref[allow_modified]}" ||
         gst.__check_sealed_tree "$rev" "${__opts_ref[dir]}" "$tree"
+    # Take a commit of the main history for one with an empty subtree if the
+    # subtree was there before, but was deleted or had no files yet
+    [[ -n "$tree" || -z "$newparents" ]] ||
+        gst.__is_subtree_history "$4" "$6" "${parent_list[@]}" ||
+        gst.__get_empty_tree tree
     # Ignore them where it names several: none is the right one
     [[ "$recorded" != *' '* ]] || recorded=''
     [[ -n "$tree" ]] || {
@@ -1732,7 +1769,7 @@ gst.split() {
     # Map the splits of earlier runs, and leave the history before them out
     local -a excludes=()
     gst.__find_existing_splits "$dir" "$rev" "$repository" \
-        "${__opts_ref[ignore_joins]}" split_cache excludes
+        "${__opts_ref[ignore_joins]}" split_cache split_notree excludes
 
     # Load the cache of earlier splits with these options and mappings,
     # unless --no-cache, and leave the commits they split out
@@ -1813,7 +1850,7 @@ gst.split() {
         local action='Created'
         ! gst.__rev_exists "refs/heads/$branch" || {
             action='Updated'
-            git merge-base --is-ancestor "$branch" "$latest_new" ||
+            git merge-base --is-ancestor "refs/heads/$branch" "$latest_new" ||
                 action='Reset'
             [[ "$action" != Reset ]] || "${__opts_ref[force]}" ||
                 gst.crt "branch '$branch' is not an ancestor of" \

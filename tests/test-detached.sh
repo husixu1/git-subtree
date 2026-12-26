@@ -771,6 +771,48 @@ EOF
     assert_equals "$subjects" "$(git log --topo-order --format=%s)"
 } >&"$_OUT" 2>&1
 
+# Split two moved libraries that a rebase interleaved, where one starts with
+# an empty commit, so that its directory comes only with a later commit
+test_split_interleaved_libraries() {
+    local name='' commit='' i=''
+    local -A tips=()
+    for name in one two; do
+        git init -q "$name" || fail
+        cd "$name" || fail
+        __test.tick
+        git commit -q --allow-empty -m "$name init" || fail
+        for i in 1 2 3; do
+            __test.change "$name" "$i" "$name $i" || fail
+        done
+        tips["$name"]="$(git rev-parse HEAD)" || fail
+        cd .. || fail
+    done
+    git init -q proj || fail
+    cd proj || fail
+    # Start with an empty root too, like the main history of a new project
+    git commit -q --allow-empty -m 'main init' || fail
+    git fetch -q ../one main || fail
+    git fetch -q ../two main || fail
+    # Take the commits in turns, with two of the first library before each
+    for commit in one~3 one~2 two~3 one~1 two~2 main two~1 one~0 two~0; do
+        [[ "$commit" != main ]] || {
+            __test.change m 1 main || fail
+            continue
+        }
+        name="${commit%~*}"
+        commit="${tips[$name]}~${commit#*~}"
+        [[ "$commit" == *~3 ]] ||
+            __test.change "$name/$name" "$((3 - ${commit#*~}))" x || fail
+        [[ "$commit" != *~3 ]] ||
+            git commit -q --allow-empty -m x || fail
+        git subtree seal -q -P "$name" "$commit" || fail
+    done
+    for name in one two; do
+        assert_equals "${tips[$name]}" \
+            "$(git subtree split -q --no-cache -P "$name" 2>&1)"
+    done
+} >&"$_OUT" 2>&1
+
 # Seal only the commits of a moved library that split can't copy
 test_move_library_with_few_seals() {
     git filter-repo --version >/dev/null 2>&1 || return 0

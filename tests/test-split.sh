@@ -531,3 +531,57 @@ test_split_branch_force() {
     assert "grep -q \"Reset branch 'split'\" err"
     assert_fails "git merge-base --is-ancestor $old $new"
 } >&"$_OUT" 2>&1
+
+# Split a deletion of the directory as one, and leave the commits of the main
+# history out that follow until it is there again
+test_split_after_deleted_directory() {
+    git init -q main || fail
+    cd main || fail
+    __test.create_commit . lib/a || fail
+    __test.create_commit . m1 || fail
+    git rm -rq lib || fail
+    git commit -q -m 'delete lib' || fail
+    __test.create_commit . m2 || fail
+    __test.create_commit . m3 || fail
+    __test.create_commit . lib/b || fail
+    local split=''
+    split="$(git subtree split -q -P lib)" || fail
+    assert_equals $'lib/b\ndelete lib\nlib/a' \
+        "$(git log --format=%s "$split")"
+    assert_equals b "$(git ls-tree --name-only "$split")"
+    assert_equals "" "$(git ls-tree --name-only "$split^")"
+} >&"$_OUT" 2>&1
+
+# Leave a branch out that started before the add, and was merged after it
+test_split_with_branch_from_before_add() {
+    git init -q lib || fail
+    __test.create_commit lib l1 || fail
+    git init -q main || fail
+    cd main || fail
+    __test.create_commit . m1 || fail
+    git branch side || fail
+    git fetch -q ../lib HEAD || fail
+    git subtree add -q -P lib FETCH_HEAD || fail
+    __test.create_commit . lib/a || fail
+    git checkout -q side || fail
+    __test.create_commit . s1 || fail
+    git checkout -q main || fail
+    git merge -q --no-ff -m merge side || fail
+    __test.create_commit . lib/b || fail
+    assert_equals $'lib/b\nlib/a\nl1' \
+        "$(git log --format=%s "$(git subtree split -q -P lib)")"
+} >&"$_OUT" 2>&1
+
+# Update a branch that shares its name with the HEAD of a remote
+test_split_branch_named_like_remote() {
+    git init -q main || fail
+    cd main || fail
+    __test.create_commit . lib/a || fail
+    git subtree split -q -P lib -b st/lib || fail
+    git update-ref refs/remotes/st/lib/main HEAD || fail
+    git symbolic-ref refs/remotes/st/lib/HEAD refs/remotes/st/lib/main || fail
+    __test.create_commit . lib/b || fail
+    assert_not_matches ambiguous \
+        "$(git subtree split -P lib -b st/lib 2>&1)"
+    assert_equals lib/b "$(git log -1 --format=%s refs/heads/st/lib)"
+} >&"$_OUT" 2>&1
