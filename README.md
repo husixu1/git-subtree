@@ -1,6 +1,6 @@
 # About
 
-![](res/vibecoded.svg)
+![](res/vibecoded.svg) ![](res/version.svg)
 
 `git st` manages subtrees. A *subtree* is a directory of your repository that has a second
 repository of its own. `git st` copies commits between the two repositories:
