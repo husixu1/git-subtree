@@ -26,6 +26,7 @@ and results, and passes git's tests for it. It adds:
 - **No merge commits, if you like.** With `--detached`, your history stays a straight line. `split`
   still gives the same result on every clone.
 - **Exact copies.** With `seal`, `split` can reproduce any given commit, down to its hash.
+- **Tags.** `push`, `pull` and the new command `fetch` bring over the tags of the project too.
 - **Smaller things.** You can edit the messages of `add`, `merge` and `pull`. You can force `split
   --branch` and `push` after you rewrote your history.
 
@@ -282,6 +283,44 @@ Two things must fit:
 - The parents of `<commit>` are what the parents of HEAD split into. Otherwise `split` warns you,
   and makes a copy: with the same author, dates and message, but another hash and no signature.
 
+## Tags
+
+Your repository and the project can both have a tag `v1`. So the tags of the project get the prefix
+in your repository: `lib/v1` there is `v1` in the project. Make them with `git tag`, on your own
+commits. `lib/v1` means "`lib/`, as it is in this commit":
+
+```sh
+git tag -a lib/v1                                                          # on HEAD
+git subtree push  --tags --prefix=lib https://example.com/lib.git main     # push it as v1
+git subtree fetch --tags --prefix=lib https://example.com/lib.git          # get new tags
+git subtree pull  --tags --prefix=lib https://example.com/lib.git main     # merge, and get tags
+```
+
+They are normal tags on your own commits. So `git push --tags` sends them to your repository's
+remote, without the history of the project, and every clone has them.
+
+Without `--tags`, no tags are pushed or made. `fetch` works like `git fetch`, and merges nothing.
+
+Good to know:
+
+- **`push --tags` pushes all tags in the history of the commit.** It skips those that the project
+  has on the same commit. If the project has one on another commit, nothing is pushed, not even the
+  branch. A `+` forces only the branch.
+- **After a rebase, move your tags.** They still point to the old commits. `push` leaves them out,
+  and names them.
+- **`fetch` needs a commit of yours for each tag.** It takes the oldest one with the same split
+  commit. There may be none: you haven't merged that commit yet, or a detached or squashed `pull`
+  skipped it. Then `fetch` only lists the tag.
+- **`fetch` doesn't move your tags**, except with `--force`.
+- **Signatures don't fit the other commit.** `push` refuses signed tags, unless you add
+  `--sign-tags`. It signs them again, with your key. `fetch` drops the signature, and says so.
+- **Use `git subtree fetch` rather than `git fetch` for a remote of the project.** `git fetch` makes
+  the tag `v1` in your repository, without the prefix. This turns it off: `git config
+  remote.<name>.tagOpt --no-tags`.
+- **`git describe` can find these tags too.** Add `--exclude 'lib/*'` if you don't want that.
+- **Other names:** `git config subtree.tagPrefix st/` gives `st/lib/v1`. Characters that a tag can't
+  have are encoded: the tags of `my lib/` start with `my%20lib/`.
+
 ## Edit messages
 
 In a terminal, `add`, `merge` and `pull` open your editor for the message, like `git merge`. They
@@ -309,7 +348,7 @@ git config 'gc.refs/subtree-cache/*.reflogExpireUnreachable' never   # keep the 
 | `-q`, `--quiet`, `-d`, `--debug` | all | less or more output |
 | `-S[<key-id>]`, `--gpg-sign[=<key-id>]` | all | sign the new commits |
 | `-b`, `--branch=<branch>` | split | create or update a branch with the result |
-| `-f`, `--force` | split | update `--branch` even if that drops commits from it |
+| `-f`, `--force` | split, fetch | update `--branch` even if that drops commits from it; move tags |
 | `--onto=<commit>` | split | continue a history that came in without `add` |
 | `--annotate=<text>` | split | put text before the messages of split commits |
 | `--rejoin` | split | merge the result back into your history |
@@ -320,6 +359,8 @@ git config 'gc.refs/subtree-cache/*.reflogExpireUnreachable' never   # keep the 
 | `--detached` | add, merge, pull | make no merge commit |
 | `-m`, `--message=<message>` | add, merge, pull | the commit message |
 | `-e`, `--edit`, `--no-edit` | add, merge, pull | edit the message, or don't |
+| `--tags` | push, pull, fetch | bring over the tags too |
+| `--sign-tags` | push | sign the signed tags again |
 | `<commit>` | seal | the commit that HEAD should split into |
 | `--stdout` | unpack | print the pack of a detached commit |
 
@@ -354,7 +395,8 @@ Commits made by `git subtree` have trailers. Later runs read them to find out wh
 | Main | `gst.__normalize_args`, `gst.parse_args`, `gst.main` | read the options, check the prefix, run `gst.<command>` |
 | Helpers | `gst.__cache_*`, `gst.__find_*`, `gst.__copy_*`, `gst.__process_split_commit`, ... | the cache, the trailers, the split commits |
 | Detached | `gst.__write_pack_block`, `gst.__split_message`, `gst.__restore_virtual_parents`, `gst.__copy_recorded`, `gst.__update_shallow`, `gst.__edit_message`, ... | the packs in messages, and the editor |
-| Commands | `gst.add`, `gst.merge`, `gst.split`, `gst.pull`, `gst.push`, `gst.unpack`, `gst.seal`, `gst.drop_cache` | one per command |
+| Tags | `gst.__map_history`, `gst.__find_tags_to_push`, `gst.__fetch_tags`, `gst.__sign_tag`, ... | translate tags between the two repositories |
+| Commands | `gst.add`, `gst.merge`, `gst.split`, `gst.fetch`, `gst.pull`, `gst.push`, `gst.unpack`, `gst.seal`, `gst.drop_cache` | one per command |
 
 All options are in one dict, `opts` in `gst.main`. It also holds `dir`, the prefix without `./` and
 without a slash at the end. Commands get the name of the dict as first argument. Helpers get single
@@ -696,6 +738,54 @@ gitGraph
     checkout subtree
     commit id: "change lib (split)" tag: "remote lib, after"
 ```
+
+## Tags of subtrees
+
+A tag of the subtree points to a commit of your history here, and to the split commit of that in the
+other repository:
+
+```mermaid
+gitGraph
+    branch subtree
+    checkout main
+    commit id: "m1"
+    commit id: "add lib" tag: "lib/v1"
+    commit id: "change main"
+    commit id: "change lib" tag: "lib/v2"
+    checkout subtree
+    commit id: "s1" tag: "v1"
+    commit id: "change lib (split)" tag: "v2"
+```
+
+If `lib/v1` pointed to `s1` here too, `git push --tags` would send the whole history of the subtree
+to your remote.
+
+`gst.__map_history` finds the split commits. It runs `split`, and reads the map of its cache.
+`split` leaves out what is older than a rejoin, so it runs again for the newest commit without a
+result, until all have one.
+
+```mermaid
+flowchart LR
+    A["tags lib/* in<br>the history"] --> B["split commit<br>of each"] --> C{"tag in the<br>project?"}
+    C -- "same commit" --> D[["skip"]]
+    C -- "other commit" --> E[["stop"]]
+    C -- no --> F["translate it"] --> G["push --atomic,<br>with the branch"]
+```
+
+- **A tag without a message** is only a name. It is pushed as `<split commit>:refs/tags/v1`.
+- **An annotated tag** is an object that holds its commit and its name. So it is written again with
+  the split commit and `v1`. Tagger, date and message stay. The same input gives the same hash, so a
+  tag keeps its hash on the way to your repository and back.
+- **A signed tag** needs `git tag -s`, which only signs while it makes a tag of that name. Your
+  repository may have a `v1` already. So this runs in an empty repository in the temporary
+  directory, which uses the objects and the signing settings of yours.
+
+`gst.__fetch_tags` goes the other way. It looks up the commits of your history by their split
+commits, and leaves out those that split into themselves, as they are from the history of the
+subtree.
+
+`lib/sub/v1` can be the tag `sub/v1` of `lib/`, or `v1` of `lib/sub/`. If the history has trailers
+for a subtree `lib/sub`, `push` takes it for the second.
 
 ## Detached commits
 
