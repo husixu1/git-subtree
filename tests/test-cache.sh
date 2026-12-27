@@ -24,12 +24,12 @@ __test.create_history() (
 
 # Split lib/ of a commit, and print the split commit.
 # $@: further arguments of split
-__test.split() { git subtree split --prefix=lib "$@" 2>/dev/null; }
+__test.split() { git st split --prefix=lib "$@" 2>/dev/null; }
 
 # Count the commits that a split processes, from its debug output.
 # $@: further arguments of split
 __test.count_processed() {
-    git subtree split --prefix=lib --debug "$@" 2>&1 >/dev/null |
+    git st split --prefix=lib --debug "$@" 2>&1 >/dev/null |
         grep -c '^ *Processing commit'
 }
 
@@ -108,7 +108,7 @@ test_cache_per_options() {
     dirs=(.git/subtree-cache/*)
     assert_equals 2 "${#dirs[@]}"
     assert "__test.check_same_as_full --annotate='(lib) '"
-    git subtree split -q --prefix=lib --rejoin >/dev/null 2>&1 || fail
+    git st split -q --prefix=lib --rejoin >/dev/null 2>&1 || fail
     __test.commit lib/after || fail
     assert "__test.check_same_as_full"
 } >&"$_OUT" 2>&1
@@ -241,9 +241,9 @@ test_drop_cache() {
     __test.tick
     git commit -q -m lib2 || fail
     split="$(__test.split)" || fail
-    split2="$(git subtree split --prefix=lib2 2>/dev/null)" || fail
+    split2="$(git st split --prefix=lib2 2>/dev/null)" || fail
     assert_equals 2 "$(git for-each-ref refs/subtree-cache | wc -l)"
-    git subtree drop-cache --prefix=lib >/dev/null || fail
+    git st drop-cache --prefix=lib >/dev/null || fail
     assert_equals "$split2" "$(git rev-parse \
         "$(git for-each-ref --format='%(refname)' refs/subtree-cache)@{1}")"
     local -a caches=(.git/subtree-cache/*)
@@ -251,9 +251,9 @@ test_drop_cache() {
     assert_equals lib2 "$(cat "${caches[0]}/prefix")"
     # Drop a cache without a prefix file, as older versions made them
     rm "${caches[0]}/prefix" || fail
-    git subtree drop-cache --prefix=lib >/dev/null || fail
+    git st drop-cache --prefix=lib >/dev/null || fail
     assert_equals "" "$(git for-each-ref refs/subtree-cache)"
-    git subtree drop-cache >/dev/null || fail
+    git st drop-cache >/dev/null || fail
     assert_fails "test -e .git/subtree-cache"
     git reflog expire --expire-unreachable=now --all || fail
     git gc -q --prune=now || fail
@@ -280,7 +280,7 @@ test_cache_key_ignores_locale() {
     [[ -n "$locale" ]] || return 0
     __test.create_history repo 6 || fail
     cd repo || fail
-    git subtree split -q --prefix=lib --rejoin >/dev/null 2>&1 || fail
+    git st split -q --prefix=lib --rejoin >/dev/null 2>&1 || fail
     __test.commit lib/after || fail
     __test.split >/dev/null || fail
     assert_equals 0 "$(LC_ALL="$locale" __test.count_processed)"

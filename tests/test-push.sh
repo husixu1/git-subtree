@@ -1,5 +1,5 @@
 #!/bin/bash
-# Test git subtree push: ported from git's t7900-subtree.sh.
+# Test git st push: ported from git's t7900-subtree.sh.
 # shellcheck disable=SC2317,SC2329 # functions called by bash_unit
 # shellcheck disable=SC2030,SC2031,SC2034 # variables of subshells and tests
 
@@ -15,9 +15,9 @@ test_push_requires_option_prefix() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" FETCH_HEAD || exit 1
         echo "fatal: you must provide the --prefix option." >expected || exit 1
-        __test.must_fail git subtree push "./sub proj" from-mainline >actual \
+        __test.must_fail git st push "./sub proj" from-mainline >actual \
             2>&1 || exit 1
         __test.cmp expected actual || exit 1
     ) || fail
@@ -33,11 +33,11 @@ test_push_requires_path_given_by_option_prefix_must_exist() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" FETCH_HEAD || exit 1
         expected="fatal: 'non-existent-directory' does not exist;"
-        expected+=" use 'git subtree add'"
+        expected+=" use 'git st add'"
         echo "$expected" >expected || exit 1
-        __test.must_fail git subtree push --prefix=non-existent-directory \
+        __test.must_fail git st push --prefix=non-existent-directory \
             "./sub proj" from-mainline >actual 2>&1 || exit 1
         __test.cmp expected actual || exit 1
     ) || fail
@@ -53,7 +53,7 @@ test_push_rejects_flags_for_add() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub1 || fail
     __test.create_commit "$test_count" main2 || fail
@@ -62,10 +62,10 @@ test_push_rejects_flags_for_add() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree merge --prefix="sub dir" FETCH_HEAD || exit 1
-        __test.wrong_flag git subtree split --prefix="sub dir" --squash \
+        git st merge --prefix="sub dir" FETCH_HEAD || exit 1
+        __test.wrong_flag git st split --prefix="sub dir" --squash \
             ./"sub proj" from-mainline || exit 1
-        __test.wrong_flag git subtree split --prefix="sub dir" --message=foo \
+        __test.wrong_flag git st split --prefix="sub dir" --message=foo \
             ./"sub proj" from-mainline || exit 1
     ) || fail
 } >&"$_OUT" 2>&1
@@ -80,7 +80,7 @@ test_push_basic_operation() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub1 || fail
     __test.create_commit "$test_count" main2 || fail
@@ -89,10 +89,10 @@ test_push_basic_operation() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree merge --prefix="sub dir" FETCH_HEAD || exit 1
+        git st merge --prefix="sub dir" FETCH_HEAD || exit 1
         before=$(git rev-parse --verify HEAD) || exit 1
-        split_hash=$(git subtree split --prefix="sub dir") || exit 1
-        git subtree push --prefix="sub dir" ./"sub proj" from-mainline || exit 1
+        split_hash=$(git st split --prefix="sub dir") || exit 1
+        git st push --prefix="sub dir" ./"sub proj" from-mainline || exit 1
         test "$before" = "$(git rev-parse --verify HEAD)" || exit 1
         test "$split_hash" = \
             "$(git -C "sub proj" rev-parse --verify \
@@ -110,7 +110,7 @@ test_push_sub_dir_with_rejoin() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub1 || fail
     __test.create_commit "$test_count" main2 || fail
@@ -119,10 +119,10 @@ test_push_sub_dir_with_rejoin() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree merge --prefix="sub dir" FETCH_HEAD || exit 1
-        split_hash=$(git subtree split --prefix="sub dir" \
+        git st merge --prefix="sub dir" FETCH_HEAD || exit 1
+        split_hash=$(git st split --prefix="sub dir" \
             --annotate="*") || exit 1
-        git subtree push --prefix="sub dir" --annotate="*" --rejoin \
+        git st push --prefix="sub dir" --annotate="*" --rejoin \
             ./"sub proj" from-mainline || exit 1
         test "$(__test.last_commit_subject)" = \
             "Split 'sub dir/' into commit '$split_hash'" || exit 1
@@ -143,9 +143,9 @@ test_push_sub_dir_with_rejoin_from_scratch() {
         echo file >"sub dir"/file || exit 1
         git add "sub dir/file" || exit 1
         git commit -m"sub dir file" || exit 1
-        split_hash=$(git subtree split --prefix="sub dir" --rejoin) || exit 1
+        split_hash=$(git st split --prefix="sub dir" --rejoin) || exit 1
         git init --bare "sub proj.git" || exit 1
-        git subtree push --prefix="sub dir" --rejoin ./"sub proj.git" \
+        git st push --prefix="sub dir" --rejoin ./"sub proj.git" \
             from-mainline || exit 1
         test "$(__test.last_commit_subject)" = \
             "Split 'sub dir/' into commit '$split_hash'" || exit 1
@@ -165,7 +165,7 @@ test_push_sub_dir_with_rejoin_and_message() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub1 || fail
     __test.create_commit "$test_count" main2 || fail
@@ -174,8 +174,8 @@ test_push_sub_dir_with_rejoin_and_message() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree merge --prefix="sub dir" FETCH_HEAD || exit 1
-        git subtree push --prefix="sub dir" --message="Split & rejoin" \
+        git st merge --prefix="sub dir" FETCH_HEAD || exit 1
+        git st push --prefix="sub dir" --message="Split & rejoin" \
             --annotate="*" --rejoin ./"sub proj" from-mainline || exit 1
         test "$(__test.last_commit_subject)" = "Split & rejoin" || exit 1
         split_hash="$(git rev-parse --verify HEAD^2)" || exit 1
@@ -195,7 +195,7 @@ test_push_sub_dir_with_rejoin_and_squash() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" --squash FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" --squash FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub1 || fail
     __test.create_commit "$test_count" main2 || fail
@@ -203,12 +203,12 @@ test_push_sub_dir_with_rejoin_and_squash() {
     __test.create_commit "$test_count" "sub dir"/main-sub2 || fail
     (
         cd "$test_count" || exit 1
-        git subtree pull --prefix="sub dir" --squash ./"sub proj" HEAD || exit 1
+        git st pull --prefix="sub dir" --squash ./"sub proj" HEAD || exit 1
         MAIN=$(git rev-parse --verify HEAD) || exit 1
         SUB=$(git -C "sub proj" rev-parse --verify HEAD) || exit 1
 
-        SPLIT=$(git subtree split --prefix="sub dir" --annotate="*") || exit 1
-        git subtree push --prefix="sub dir" --annotate="*" --rejoin --squash \
+        SPLIT=$(git st split --prefix="sub dir" --annotate="*") || exit 1
+        git st push --prefix="sub dir" --annotate="*" --rejoin --squash \
             ./"sub proj" from-mainline || exit 1
 
         __test.must_fail git merge-base --is-ancestor "$SUB" HEAD || exit 1
@@ -241,7 +241,7 @@ test_push_sub_dir_with_branch() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub1 || fail
     __test.create_commit "$test_count" main2 || fail
@@ -250,10 +250,10 @@ test_push_sub_dir_with_branch() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree merge --prefix="sub dir" FETCH_HEAD || exit 1
-        split_hash=$(git subtree split --prefix="sub dir" \
+        git st merge --prefix="sub dir" FETCH_HEAD || exit 1
+        split_hash=$(git st split --prefix="sub dir" \
             --annotate="*") || exit 1
-        git subtree push --prefix="sub dir" --annotate="*" --branch subproj-br \
+        git st push --prefix="sub dir" --annotate="*" --branch subproj-br \
             ./"sub proj" from-mainline || exit 1
         test "$(git rev-parse subproj-br)" = "$split_hash" || exit 1
         test "$split_hash" = \
@@ -272,7 +272,7 @@ test_check_hash_of_push() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub1 || fail
     __test.create_commit "$test_count" main2 || fail
@@ -281,10 +281,10 @@ test_check_hash_of_push() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree merge --prefix="sub dir" FETCH_HEAD || exit 1
-        split_hash=$(git subtree split --prefix="sub dir" \
+        git st merge --prefix="sub dir" FETCH_HEAD || exit 1
+        split_hash=$(git st split --prefix="sub dir" \
             --annotate="*") || exit 1
-        git subtree push --prefix="sub dir" --annotate="*" --branch subproj-br \
+        git st push --prefix="sub dir" --annotate="*" --branch subproj-br \
             ./"sub proj" from-mainline || exit 1
         test "$(git rev-parse subproj-br)" = "$split_hash" || exit 1
         # Check hash of split
@@ -311,7 +311,7 @@ test_push_sub_dir_with_branch_for_an_existing_branch() {
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
         git branch subproj-br FETCH_HEAD || exit 1
-        git subtree add --prefix="sub dir" FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub1 || fail
     __test.create_commit "$test_count" main2 || fail
@@ -320,10 +320,10 @@ test_push_sub_dir_with_branch_for_an_existing_branch() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree merge --prefix="sub dir" FETCH_HEAD || exit 1
-        split_hash=$(git subtree split --prefix="sub dir" \
+        git st merge --prefix="sub dir" FETCH_HEAD || exit 1
+        split_hash=$(git st split --prefix="sub dir" \
             --annotate="*") || exit 1
-        git subtree push --prefix="sub dir" --annotate="*" --branch subproj-br \
+        git st push --prefix="sub dir" --annotate="*" --branch subproj-br \
             ./"sub proj" from-mainline || exit 1
         test "$(git rev-parse subproj-br)" = "$split_hash" || exit 1
         test "$split_hash" = \
@@ -343,7 +343,7 @@ test_push_sub_dir_with_branch_for_an_incompatible_branch() {
         cd "$test_count" || exit 1
         git branch init HEAD || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub1 || fail
     __test.create_commit "$test_count" main2 || fail
@@ -352,8 +352,8 @@ test_push_sub_dir_with_branch_for_an_incompatible_branch() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree merge --prefix="sub dir" FETCH_HEAD || exit 1
-        __test.must_fail git subtree push --prefix="sub dir" --branch init \
+        git st merge --prefix="sub dir" FETCH_HEAD || exit 1
+        __test.must_fail git st push --prefix="sub dir" --branch init \
             "./sub proj" from-mainline || exit 1
     ) || fail
 } >&"$_OUT" 2>&1
@@ -368,7 +368,7 @@ test_push_sub_dir_with_a_local_rev() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub1 || fail
     __test.create_commit "$test_count" "sub dir"/main-sub2 || fail
@@ -376,7 +376,7 @@ test_push_sub_dir_with_a_local_rev() {
         cd "$test_count" || exit 1
         bad_tree=$(git rev-parse --verify HEAD:"sub dir") || exit 1
         good_tree=$(git rev-parse --verify HEAD^:"sub dir") || exit 1
-        git subtree push --prefix="sub dir" --annotate="*" ./"sub proj" \
+        git st push --prefix="sub dir" --annotate="*" ./"sub proj" \
             HEAD^:from-mainline || exit 1
         split_tree=$(git -C "sub proj" rev-parse --verify \
             refs/heads/from-mainline:) || exit 1
@@ -389,7 +389,7 @@ test_push_after_annotated_tag_was_added_merged_with_squash_pre_v2() {
     local test_count=52
     __test.create_pre2_32_repo "$test_count" || fail
     __test.create_commit "$test_count-clone" sub/main-sub1 || fail
-    git -C "$test_count-clone" subtree push --prefix="sub" \
+    git -C "$test_count-clone" st push --prefix="sub" \
         "../$test_count-sub" from-mainline || fail
 } >&"$_OUT" 2>&1
 
@@ -400,10 +400,10 @@ test_push_plus_forces() {
     cd repo || fail
     __test.create_commit . lib/one || fail
     __test.create_commit . lib/two || fail
-    git subtree push -q --prefix=lib ../up.git main || fail
+    git st push -q --prefix=lib ../up.git main || fail
     git reset -q --hard HEAD~1 || fail
     __test.create_commit . lib/other || fail
-    assert_fails "git subtree push -q --prefix=lib ../up.git main"
-    assert "git subtree push -q --prefix=lib ../up.git +main"
+    assert_fails "git st push -q --prefix=lib ../up.git main"
+    assert "git st push -q --prefix=lib ../up.git +main"
     assert_equals lib/other "$(git -C ../up.git log -1 --format=%s main)"
 } >&"$_OUT" 2>&1

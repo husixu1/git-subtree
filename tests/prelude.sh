@@ -1,5 +1,5 @@
 #!/bin/bash
-# Set up what the tests of git-subtree share: the environment of git's own
+# Set up what the tests of git-st share: the environment of git's own
 # test suite (contrib/subtree/t/t7900-subtree.sh), from which these tests
 # are ported, and its helpers. bash_unit sources each test file in its own
 # subshell, from the file's directory, then calls `setup_suite`.
@@ -7,7 +7,7 @@
 
 # Make a sandbox with its own HOME and git configuration, like git's
 # test-lib.sh: fixed names and dates, and no settings of the user. Let git
-# run the script under test as `git subtree`, from an exec path of its own.
+# run the script under test as `git st`, from an exec path of its own.
 __test.setup_sandbox() {
     # Show the output of the tests with `DEBUG=1 bash_unit ...`
     local output=/dev/null
@@ -35,16 +35,16 @@ __test.setup_sandbox() {
 # Remove the sandbox when all tests of the file are done
 teardown_suite() { rm -rf "${TEST_DIR:?}"; }
 
-# Make an exec path of git with the script under test as git-subtree, and
+# Make an exec path of git with the script under test as git-st, and
 # links to all else of the installed one.
 __test.make_exec_path() {
     local installed=''
     installed="$(git --exec-path)" || return 1
     cp -s -- "$installed"/* "$TEST_DIR/exec/" 2>/dev/null
-    rm -f "$TEST_DIR/exec/git-subtree"
-    cp "$ROOT/git-subtree.sh" "$TEST_DIR/exec/git-subtree" ||
-        return 1
-    chmod +x "$TEST_DIR/exec/git-subtree"
+    # Remove git's own version, so that no test runs it by mistake
+    rm -f -- "${TEST_DIR:?}/exec/git-subtree"
+    cp "$ROOT/git-st.sh" "$TEST_DIR/exec/git-st" || return 1
+    chmod +x "$TEST_DIR/exec/git-st"
     export GIT_EXEC_PATH="$TEST_DIR/exec"
 }
 
@@ -196,7 +196,7 @@ __test.create_pre2_32_repo() {
     __test.create_repo "$1-sub" || return 1
     __test.commit -C "$1" main1 || return 1
     __test.commit -C "$1-sub" --annotate sub1 || return 1
-    git -C "$1" subtree add --prefix="sub" --squash "../$1-sub" sub1 ||
+    git -C "$1" st add --prefix="sub" --squash "../$1-sub" sub1 ||
         return 1
     tag=$(git -C "$1" rev-parse FETCH_HEAD) || return 1
     commit=$(git -C "$1" rev-parse 'FETCH_HEAD^{commit}') || return 1
@@ -223,5 +223,5 @@ __test.create_subtree_add() (
     git switch --orphan "$2" || exit 1
     __test.commit "$4" || exit 1
     git checkout "$last" || exit 1
-    git subtree add --prefix="$3" "${@:5}" "$2"
+    git st add --prefix="$3" "${@:5}" "$2"
 )

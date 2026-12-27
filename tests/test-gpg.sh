@@ -32,7 +32,7 @@ test_add_subproj_with_gpg_signing_using_s_flag() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" -S FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" -S FETCH_HEAD || exit 1
         git verify-commit HEAD || exit 1
         test "$(__test.last_commit_subject)" = \
             "Add 'sub dir/' from commit '$(git rev-parse FETCH_HEAD)'" || exit 1
@@ -50,7 +50,7 @@ test_add_subproj_with_gpg_signing_using_gpg_sign_flag() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" --gpg-sign FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" --gpg-sign FETCH_HEAD || exit 1
         git verify-commit HEAD || exit 1
         test "$(__test.last_commit_subject)" = \
             "Add 'sub dir/' from commit '$(git rev-parse FETCH_HEAD)'" || exit 1
@@ -68,7 +68,7 @@ test_add_subproj_with_gpg_signing_using_specific_key_id() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" -S"$GIT_COMMITTER_EMAIL" \
+        git st add --prefix="sub dir" -S"$GIT_COMMITTER_EMAIL" \
             FETCH_HEAD || exit 1
         git verify-commit HEAD || exit 1
         test "$(__test.last_commit_subject)" = \
@@ -87,13 +87,13 @@ test_merge_with_gpg_signing() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count/sub proj" sub2 || fail
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree merge --prefix="sub dir" -S FETCH_HEAD || exit 1
+        git st merge --prefix="sub dir" -S FETCH_HEAD || exit 1
         git verify-commit HEAD || exit 1
     ) || fail
 } >&"$_OUT" 2>&1
@@ -109,12 +109,12 @@ test_split_with_gpg_signing_and_rejoin() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir/main-sub1" || fail
     (
         cd "$test_count" || exit 1
-        git subtree split --prefix="sub dir" --rejoin -S || exit 1
+        git st split --prefix="sub dir" --rejoin -S || exit 1
         git verify-commit HEAD || exit 1
     ) || fail
 } >&"$_OUT" 2>&1
@@ -130,7 +130,7 @@ test_add_with_squash_and_gpg_signing() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" --squash -S FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" --squash -S FETCH_HEAD || exit 1
         git verify-commit HEAD || exit 1
         # With --squash, the commit subject should reference the squash commit
         # (first parent of merge)
@@ -150,12 +150,12 @@ test_pull_with_gpg_signing() {
     __test.create_commit "$test_count/sub proj" sub1 || fail
     (
         cd "$test_count" || exit 1
-        git subtree add --prefix="sub dir" ./"sub proj" HEAD || exit 1
+        git st add --prefix="sub dir" ./"sub proj" HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count/sub proj" sub2 || fail
     (
         cd "$test_count" || exit 1
-        git subtree pull --prefix="sub dir" -S ./"sub proj" HEAD || exit 1
+        git st pull --prefix="sub dir" -S ./"sub proj" HEAD || exit 1
         git verify-commit HEAD || exit 1
     ) || fail
 } >&"$_OUT" 2>&1

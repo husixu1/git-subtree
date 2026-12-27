@@ -1,5 +1,5 @@
 #!/bin/bash
-# Test git subtree pull: ported from git's t7900-subtree.sh.
+# Test git st pull: ported from git's t7900-subtree.sh.
 # shellcheck disable=SC2317,SC2329 # functions called by bash_unit
 # shellcheck disable=SC2030,SC2031,SC2034 # variables of subshells and tests
 
@@ -15,12 +15,12 @@ test_pull_requires_option_prefix() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count/sub proj" sub2 || fail
     (
         cd "$test_count" || exit 1
-        __test.must_fail git subtree pull ./"sub proj" HEAD >out 2>err || exit 1
+        __test.must_fail git st pull ./"sub proj" HEAD >out 2>err || exit 1
 
         echo "fatal: you must provide the --prefix option." >expected || exit 1
         __test.must_be_empty out || exit 1
@@ -36,10 +36,10 @@ test_pull_requires_path_given_by_option_prefix_must_exist() {
     __test.create_commit "$test_count" main1 || fail
     __test.create_commit "$test_count/sub proj" sub1 || fail
     (
-        __test.must_fail git subtree pull --prefix="sub dir" ./"sub proj" HEAD \
+        __test.must_fail git st pull --prefix="sub dir" ./"sub proj" HEAD \
             >out 2>err || exit 1
 
-        echo "fatal: 'sub dir' does not exist; use 'git subtree add'" \
+        echo "fatal: 'sub dir' does not exist; use 'git st add'" \
             >expected || exit 1
         __test.must_be_empty out || exit 1
         __test.cmp expected err || exit 1
@@ -56,13 +56,13 @@ test_pull_basic_operation() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count/sub proj" sub2 || fail
     (
         cd "$test_count" || exit 1
         exp=$(git -C "sub proj" rev-parse --verify HEAD:) || exit 1
-        git subtree pull --prefix="sub dir" ./"sub proj" HEAD || exit 1
+        git st pull --prefix="sub dir" ./"sub proj" HEAD || exit 1
         act=$(git rev-parse --verify HEAD:"sub dir") || exit 1
         test "$act" = "$exp" || exit 1
     ) || fail
@@ -78,19 +78,19 @@ test_pull_rejects_flags_for_split() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count/sub proj" sub2 || fail
     (
-        __test.must_fail git subtree pull --prefix="sub dir" --annotate=foo \
+        __test.must_fail git st pull --prefix="sub dir" --annotate=foo \
             ./"sub proj" HEAD || exit 1
-        __test.must_fail git subtree pull --prefix="sub dir" --branch=foo \
+        __test.must_fail git st pull --prefix="sub dir" --branch=foo \
             ./"sub proj" HEAD || exit 1
-        __test.must_fail git subtree pull --prefix="sub dir" --ignore-joins \
+        __test.must_fail git st pull --prefix="sub dir" --ignore-joins \
             ./"sub proj" HEAD || exit 1
-        __test.must_fail git subtree pull --prefix="sub dir" --onto=foo \
+        __test.must_fail git st pull --prefix="sub dir" --onto=foo \
             ./"sub proj" HEAD || exit 1
-        __test.must_fail git subtree pull --prefix="sub dir" --rejoin \
+        __test.must_fail git st pull --prefix="sub dir" --rejoin \
             ./"sub proj" HEAD || exit 1
     ) || fail
 } >&"$_OUT" 2>&1
@@ -100,6 +100,6 @@ test_pull_rejects_flags_for_split() {
 test_pull_with_squash_after_annotated_tag_was_added_merged_with_s() {
     local test_count=38
     __test.create_pre2_32_repo "$test_count" || fail
-    git -C "$test_count-clone" subtree -d pull --prefix="sub" --squash \
+    git -C "$test_count-clone" st -d pull --prefix="sub" --squash \
         "../$test_count-sub" sub2 || fail
 } >&"$_OUT" 2>&1

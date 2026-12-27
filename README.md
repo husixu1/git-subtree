@@ -2,8 +2,8 @@
 
 ![](res/vibecoded.svg)
 
-A *subtree* is a directory of your repository that has a second repository of its own. `git subtree`
-copies commits between the two repositories:
+`git st` manages subtrees. A *subtree* is a directory of your repository that has a second
+repository of its own. `git st` copies commits between the two repositories:
 
 - `add`, `merge` and `pull` copy commits from the second repository into the directory.
 - `split` and `push` copy your commits to the directory into the second repository.
@@ -11,15 +11,16 @@ copies commits between the two repositories:
 The files of a subtree are ordinary files. Everyone who clones your repository gets the files. Only
 people who sync the two repositories need this tool. With submodules, everyone needs extra commands.
 
-You can use `git subtree` to:
+You can use `git st` to:
 
 - **Publish a directory of a private repository**, such as a library or its documentation.
 - **Use another project and change it in place.** Pull updates, and push your changes back.
 - **Move a published library into another repository**, and keep publishing from there.
 - **Extract a directory into a new repository**, with its history.
 
-This is a bash version of git's own `git subtree` (from git 2.54). The commands, options and results
-are the same, and git's tests pass. New in this version:
+`git st` started as a bash version of git's own `git subtree` (from git 2.54). All commands and
+options of `git subtree` still work, and give the same results. Git's tests for `git subtree` pass.
+You can also use `git st` in a repository that used `git subtree` before. New in `git st`:
 
 - **Fast splits.** `split` remembers earlier results, and only looks at new commits. On 400 commits,
   a split takes 0.2 s instead of 8 s.
@@ -32,12 +33,15 @@ are the same, and git's tests pass. New in this version:
 
 # Usage
 
-You need Linux, bash 5, git and GNU coreutils. Detached merges need git 2.38 or newer. Install the
-script in one of two ways:
+You need Linux, bash 5, git and GNU coreutils. Detached merges need git 2.38 or newer.
 
-- To replace git's version, copy `git-subtree.sh` to `git-subtree` in the directory that `git
-  --exec-path` prints.
-- To keep git's version, put the script on your `PATH` as `git-<name>`. Run `git <name>` then.
+To install the script, link or copy `git-st.sh` to a directory of your `PATH`, with the name
+`git-st`. Git then finds the new command `git st`:
+
+```sh
+ln -s "$PWD/git-st.sh" ~/.local/bin/git-st
+git st -h
+```
 
 This text uses these words:
 
@@ -52,9 +56,9 @@ This text uses these words:
 ## Publish a directory
 
 ```sh
-git subtree push --prefix=docs public main             # split docs/, and push the result
+git st push --prefix=docs public main             # split docs/, and push the result
 
-git subtree split --prefix=docs --branch=docs-public   # or in two steps
+git st split --prefix=docs --branch=docs-public   # or in two steps
 git push public docs-public:main
 ```
 
@@ -64,15 +68,15 @@ A rebase of your history changes the split commits too. Then you must force the 
 `--force` with `split --branch`, or a `+` with `push`:
 
 ```sh
-git subtree push --prefix=docs public +main
+git st push --prefix=docs public +main
 ```
 
 ## Use another project
 
 ```sh
-git subtree add  --prefix=vendor/lib https://example.com/lib.git v1.2    # once
-git subtree pull --prefix=vendor/lib https://example.com/lib.git v1.3    # get updates
-git subtree push --prefix=vendor/lib https://example.com/lib.git my-fix  # send your changes
+git st add  --prefix=vendor/lib https://example.com/lib.git v1.2    # once
+git st pull --prefix=vendor/lib https://example.com/lib.git v1.3    # get updates
+git st push --prefix=vendor/lib https://example.com/lib.git my-fix  # send your changes
 ```
 
 In between, change `vendor/lib` and commit as usual.
@@ -85,8 +89,8 @@ only one commit instead.
 Normally, `add` and `pull` make merge commits. With `--detached`, they make commits with one parent:
 
 ```sh
-git subtree add  --detached --prefix=vendor/lib https://example.com/lib.git v1.2
-git subtree pull --detached --prefix=vendor/lib https://example.com/lib.git v1.3
+git st add  --detached --prefix=vendor/lib https://example.com/lib.git v1.2
+git st pull --detached --prefix=vendor/lib https://example.com/lib.git v1.3
 git config subtree.detached true      # make it the default; --no-detached turns it off once
 ```
 
@@ -109,15 +113,15 @@ Good to know:
 ## Move a published library into another repository
 
 You have a published library, `lib`. From now on, you want to develop the library in the directory
-`lib/` of another repository, `proj`. The published repository should stay as before. `git subtree
-push` must continue the published history, with the same commit hashes.
+`lib/` of another repository, `proj`. The published repository should stay as before. `git st push`
+must continue the published history, with the same commit hashes.
 
 ### Without the old history
 
 Maybe `proj` doesn't need the old history of `lib`. Then run one command in `proj`:
 
 ```sh
-git subtree add --detached --prefix=lib https://example.com/lib.git main
+git st add --detached --prefix=lib https://example.com/lib.git main
 ```
 
 `split` then gives the old commits of `lib`, followed by your new ones.
@@ -164,7 +168,7 @@ while read -r command first second rest; do
     esac
 done <.git/rebase-merge/done
 line=$(grep " $new\$" .git/filter-repo/commit-map)
-git subtree seal --prefix=lib "${line% *}"
+git st seal --prefix=lib "${line% *}"
 EOF
 git rebase --root --rebase-merges -x 'sh .git/seal.sh'
 ```
@@ -179,7 +183,7 @@ second way.
 # Seal each commit of the branch
 git rev-list HEAD | grep -Ff - .git/filter-repo/commit-map | while read -r old new; do
     git checkout -q "$new" &&
-        git subtree seal -q --prefix=lib "$old" &&
+        git st seal -q --prefix=lib "$old" &&
         git replace "$new" HEAD || break
 done
 git checkout main
@@ -196,14 +200,14 @@ doesn't need the notes.
 Check the result. Both commands must print the same hash:
 
 ```sh
-git subtree split --prefix=lib
+git st split --prefix=lib
 git ls-remote https://example.com/lib.git main
 ```
 
 From now on, work in `proj` as usual, and publish the library from there:
 
 ```sh
-git subtree push --prefix=lib https://example.com/lib.git main
+git st push --prefix=lib https://example.com/lib.git main
 ```
 
 #### Good to know
@@ -261,7 +265,7 @@ git rev-list HEAD | grep -Ff - .git/filter-repo/commit-map | while read -r old n
     if [ -z "$(git diff-tree --root --no-commit-id --name-only "$old")" ] ||
         git cat-file commit "$old" | grep -qE '^(gpgsig|encoding)'; then
         git checkout -q "$new" &&
-            git subtree seal -q --prefix=lib "$old" &&
+            git st seal -q --prefix=lib "$old" &&
             git replace "$new" HEAD || break
     fi
 done
@@ -278,7 +282,7 @@ result as above.
 You can also use `seal` for a single commit:
 
 ```sh
-git subtree seal --prefix=lib <commit>
+git st seal --prefix=lib <commit>
 ```
 
 This makes HEAD a detached commit that says: "split me into `<commit>`". `split` then uses exactly
@@ -300,19 +304,19 @@ Both repositories can have a tag `v1`. So a tag of the subtree has two names:
   commits, and means "`lib/`, as in this commit".
 - In the subtree repository, the name is `v1`. The tag is on the split commit of your commit.
 
-Make such tags with `git tag`. `git subtree` copies the tags between the repositories:
+Make such tags with `git tag`. `git st` copies the tags between the repositories:
 
 ```sh
 git tag -a lib/v1                                                          # on HEAD
-git subtree push  --tags --prefix=lib https://example.com/lib.git main     # push it as v1
-git subtree fetch --tags --prefix=lib https://example.com/lib.git          # get new tags
-git subtree pull  --tags --prefix=lib https://example.com/lib.git main     # merge, and get tags
+git st push  --tags --prefix=lib https://example.com/lib.git main     # push it as v1
+git st fetch --tags --prefix=lib https://example.com/lib.git          # get new tags
+git st pull  --tags --prefix=lib https://example.com/lib.git main     # merge, and get tags
 ```
 
 `git push --tags` sends the tags `lib/...` to the remote of the main repository, like all other
 tags. The history of the subtree repository stays out, and every clone gets the tags.
 
-Without `--tags`, `git subtree` copies no tags. `fetch` works like `git fetch`, and merges nothing.
+Without `--tags`, `git st` copies no tags. `fetch` works like `git fetch`, and merges nothing.
 
 Good to know about `push --tags`:
 
@@ -356,8 +360,8 @@ After conflicts, `git commit` opens the editor instead.
 directory. Old results expire 30 days after the last split. These commands control the cache:
 
 ```sh
-git subtree split --prefix=docs --no-cache       # split everything again
-git subtree drop-cache [--prefix=<prefix>]       # remove the cache of one subtree, or of all
+git st split --prefix=docs --no-cache       # split everything again
+git st drop-cache [--prefix=<prefix>]       # remove the cache of one subtree, or of all
 git config 'gc.refs/subtree-cache/*.reflogExpireUnreachable' never   # keep the results forever
 ```
 
@@ -410,8 +414,7 @@ The commits of the two repositories have names in the code and in this text:
 | split commit | the subtree commit that `split` finds or makes for a main commit |
 | detached commit | a main commit that adds or merges a subtree commit, but has only one parent |
 
-Commits of `git subtree` have trailers. Later commands read the trailers to learn what happened
-before:
+Commits of `git st` have trailers. Later commands read the trailers to learn what happened before:
 
 | Commit | Subject | Trailers |
 |---|---|---|
@@ -422,23 +425,35 @@ before:
 
 ## Code layout
 
-The script has these sections, in this order:
+The name of a function shows the place in the script:
 
-| Section | Content | Main functions |
+- **`gst.<command>`** is a command. For example, `git st split` runs `gst.split`.
+- **`gst.<namespace>.<name>`** is a function in a namespace. Each namespace is a section of the
+  script.
+- **`gst.<namespace>.__<name>`**, with two underscores, is private. Only functions of the same
+  namespace use a private function.
+
+Each command has a namespace of the same name for the helpers, such as `gst.split.*`. The commands
+are `add`, `split`, `merge`, `fetch`, `pull`, `push`, `unpack`, `seal` and `drop_cache`. Several
+commands share the other namespaces:
+
+| Namespace | Content | Main functions |
 |---|---|---|
-| Log | messages. `gst.crt` also ends the script. | `gst.inf`, `gst.wrn`, `gst.err`, `gst.crt`, `gst.dbg` |
-| Options | read and check the options, run the command | `gst.main`, `gst.parse_args` |
-| Git helpers | small questions to git | `gst.__resolve_commit`, `gst.__get_directory_tree`, `gst.__edit_message` |
-| State of a split | what a split knows about the commits | `gst.__store_split_commit`, `gst.__get_split_commits` |
-| Cache of split commits | keep the results for the next split | `gst.__load_cache`, `gst.__save_cache`, `gst.__remove_old_caches` |
-| Trailers of earlier commits | read adds, squashes and rejoins | `gst.__read_earlier_splits`, `gst.__find_latest_squash` |
-| Split | find or make the split commits | `gst.__split_history_with_cache`, `gst.__split_commit`, `gst.__reuse_parent_or_copy` |
-| Messages of detached commits | write and read packs and trailers | `gst.__write_armored_pack`, `gst.__write_message_parts`, `gst.__find_detached_commits` |
-| Restore merged commits | unpack missing subtree commits | `gst.__restore_merged_commits` |
-| Shallow marks | tell git about missing history | `gst.__update_shallow_marks` |
-| Carried split commits | reproduce the split commits in messages | `gst.__use_carried_split_commit` |
-| Tags | translate, push and fetch tags | `gst.__map_main_to_split_commits`, `gst.__make_tag_refspecs`, `gst.__fetch_tags` |
-| Commands | one section for each command | `gst.add`, `gst.split`, `gst.merge`, `gst.fetch`, `gst.pull`, `gst.push`, `gst.unpack`, `gst.seal`, `gst.drop_cache` |
+| `gst.args` | read and check the options | `gst.args.normalize`, `gst.args.parse` |
+| `gst.util` | helpers without git | `gst.util.get_temp_dir` |
+| `gst.git` | questions to git, and small changes | `gst.git.resolve_commit`, `gst.git.get_directory_tree`, `gst.git.edit_message` |
+| `gst.state` | what a split knows about the commits | `gst.state.store_split_commit`, `gst.state.get_split_commits` |
+| `gst.cache` | keep the split commits for the next split | `gst.cache.load`, `gst.cache.save`, `gst.cache.remove_old` |
+| `gst.trailers` | read the trailers of adds, squashes and rejoins | `gst.trailers.read_earlier_splits`, `gst.trailers.find_latest_squash` |
+| `gst.message` | write and read the messages of detached commits | `gst.message.write`, `gst.message.write_pack`, `gst.message.find_detached_commits` |
+| `gst.restore` | unpack missing subtree commits from messages | `gst.restore.merged_commits` |
+| `gst.shallow` | tell git about missing history | `gst.shallow.update_marks` |
+| `gst.carried` | reproduce the split commits in messages | `gst.carried.use`, `gst.carried.replace_tree` |
+| `gst.squash` | make squashes | `gst.squash.create` |
+| `gst.tags` | translate tags between the repositories | `gst.tags.map_main_to_split_commits`, `gst.tags.write_object` |
+
+A few functions have no namespace. `gst.main` runs the command. `gst.inf`, `gst.wrn`, `gst.err`,
+`gst.dbg` and `gst.progress` print messages. `gst.crt` prints an error, and ends the script.
 
 Functions get all data as arguments. Two dicts have so many readers that functions get the *name* of
 the dict:
@@ -446,7 +461,7 @@ the dict:
 - `opts` of `gst.main` has all options. The key `dir` has the prefix without `./` and without a
   slash at the end.
 - `split_state` of `gst.split` has everything that a split knows. The comment at the top of the
-  section "State of a split" lists the keys.
+  section `gst.state` lists the keys.
 
 Only the log uses global variables: `log_quiet`, `log_debug` and `indent`.
 
@@ -459,11 +474,12 @@ flowchart LR
     E -- option of another command --> X[["error"]]
 ```
 
-1. `gst.__normalize_args` passes the arguments to `git rev-parse --parseopt`. Git checks the
+1. `gst.args.normalize` passes the arguments to `git rev-parse --parseopt`. Git checks the
    arguments, and prints a standard form.
-2. `gst.parse_args` looks for the command and for `--rejoin`. Both decide which groups of options
-   are allowed. `gst.__get_allowed_option_groups` lists the groups of each command.
-3. `gst.__store_option` stores each option in the dict, and stops at an option of another command.
+2. `gst.args.parse` looks for the command and for `--rejoin`. Both decide which groups of options
+   are allowed. `gst.args.__get_allowed_groups` lists the groups of each command.
+3. `gst.args.__store_option` stores each option in the dict, and stops at an option of another
+   command.
 4. `gst.main` checks the prefix and the combinations of options, and runs the command.
 
 ## add
@@ -559,8 +575,8 @@ gitGraph
     merge squashes id: "Merge squash"
 ```
 
-`gst.__find_latest_squash` looks for the latest squash in the history of HEAD. A rejoin counts too:
-the split commit of the rejoin is then the latest squash.
+`gst.trailers.find_latest_squash` looks for the latest squash in the history of HEAD. A rejoin
+counts too: the split commit of the rejoin is then the latest squash.
 
 ## split
 
@@ -590,15 +606,15 @@ In this example, the result is `s1, s2, change lib, change lib 2`. The split com
 `s2`, the added subtree commit. `change main` doesn't touch `lib/`, and gets no split commit of its
 own.
 
-A split has three parts. The first part, `gst.__read_history_for_split`, reads what the history
-tells already:
+A split has three parts. The first part, `gst.split.read_history`, reads what the history tells
+already:
 
 ```mermaid
 flowchart LR
     A["detached commits:<br>merged commits and<br>carried split commits"] --> B["--onto:<br>subtree history"] --> C["trailers of adds,<br>squashes and rejoins"]
 ```
 
-The second part, `gst.__split_history_with_cache`, finds the split commits of all other commits:
+The second part, `gst.split.run_with_cache`, finds the split commits of all other commits:
 
 ```mermaid
 flowchart LR
@@ -617,7 +633,7 @@ flowchart LR
 
 ### Split one commit
 
-`gst.__split_commit` splits one main commit. A parent without a split commit is split first.
+`gst.split.__split_commit` splits one main commit. A parent without a split commit is split first.
 
 ```mermaid
 flowchart LR
@@ -636,10 +652,10 @@ A commit without the prefix can be one of three things:
 - **A main commit that deleted the subtree.** The split commit has no files. So the deletion shows
   in the split history too.
 - **A subtree commit.** Adds and merges connect the subtree history to the main history. Such a
-  commit is its own split commit. `gst.__is_subtree_commit` recognizes these commits: a parent is
-  its own split commit, or has the same files at the root.
+  commit is its own split commit. `gst.split.__is_subtree_commit` recognizes these commits: a parent
+  is its own split commit, or has the same files at the root.
 
-`gst.__make_split_commit` has three sources for a split commit:
+`gst.split.__make_split_commit` has three sources for a split commit:
 
 ```mermaid
 flowchart LR
@@ -658,8 +674,8 @@ always gives the same hash.
 
 ### Earlier results in the history
 
-`gst.__read_earlier_splits` reads the trailers of earlier adds, squashes and rejoins. The trailers
-tell the split commits of some commits:
+`gst.trailers.read_earlier_splits` reads the trailers of earlier adds, squashes and rejoins. The
+trailers tell the split commits of some commits:
 
 ```mermaid
 flowchart LR
@@ -718,12 +734,12 @@ How long results are kept:
   to an empty tree. So `git log --all` doesn't show the split commits.
 - **Expiry.** The entries of the reflog expire after `gc.reflogExpireUnreachable`, 30 days by
   default. Then `git gc` deletes the split commits, and the next split makes the commits again.
-- **Tips.** `gst.__find_tips_to_save` keeps only tips that are still on a branch or a tag. A tip in
-  the history of another tip isn't needed either.
+- **Tips.** `gst.cache.__find_tips_to_save` keeps only tips that are still on a branch or a tag. A
+  tip in the history of another tip isn't needed either.
 - **Old caches.** For the same options, the cache in use and the 3 newest others stay. Any cache
   without use for 90 days is removed. This includes the caches of git's own script.
-- **Remove everything now.** Run `git subtree drop-cache`, then `git gc --prune=now`. With
-  `--prefix`, `drop-cache` also removes caches of older versions, as these don't name the prefix.
+- **Remove everything now.** Run `git st drop-cache`, then `git gc --prune=now`. With `--prefix`,
+  `drop-cache` also removes caches of older versions, as these don't name the prefix.
 - **Keep the files, but free the commits.** Run `git reflog expire --expire-unreachable=now --all`
   instead of `drop-cache`.
 
@@ -814,11 +830,11 @@ gitGraph
 `lib/v1` must not point to `s1`. Otherwise `git push --tags` would send the whole subtree history to
 the remote of the main repository.
 
-`gst.__map_main_to_split_commits` finds the split commits of all main commits. The function runs a
-split, and reads the result. A split skips the history before a rejoin. So the function runs another
-split for the newest main commit without a result, until all main commits have one.
+`gst.tags.map_main_to_split_commits` finds the split commits of all main commits. The function runs
+a split, and reads the result. A split skips the history before a rejoin. So the function runs
+another split for the newest main commit without a result, until all main commits have one.
 
-`gst.__make_tag_refspecs` prepares a push:
+`gst.push.__make_tag_refspecs` prepares a push:
 
 ```mermaid
 flowchart LR
@@ -832,14 +848,14 @@ There are three kinds of tags:
 
 - **A lightweight tag** is only a name for a commit. Git pushes `<split commit>:refs/tags/v1`.
 - **An annotated tag** is an object with a commit, a name, a tagger, a date and a message.
-  `gst.__write_tag_object` writes a new object with the split commit and the name `v1`. The rest
+  `gst.tags.write_object` writes a new object with the split commit and the name `v1`. The rest
   stays the same. So the tag has the same hash again after the way to your repository and back.
 - **A signed tag** needs `git tag -s`. This command always creates a tag too, and your repository
-  may have a `v1` already. So `gst.__write_signed_tag_object` runs the command in an empty temporary
-  repository. That repository uses the objects and the signing settings of yours.
+  may have a `v1` already. So `gst.push.__write_signed_tag_object` runs the command in an empty
+  temporary repository. That repository uses the objects and the signing settings of yours.
 
-`gst.__fetch_tags` works the other way round. For each tagged commit, the function looks up the
-oldest main commit with that split commit.
+`gst.fetch.tags` works the other way round. For each tagged commit, the function looks up the oldest
+main commit with that split commit.
 
 A name can have two meanings: `lib/sub/v1` can be the tag `sub/v1` of `lib/`, or the tag `v1` of
 `lib/sub/`. If the history has trailers of a subtree `lib/sub`, `push` takes the second meaning.
@@ -887,18 +903,18 @@ flowchart LR
     B -- no --> D["update the<br>shallow marks"] --> E["split, with the merged<br>commit as a parent"]
 ```
 
-1. **Find.** `gst.__find_detached_commits` searches the history for the trailers.
-2. **Restore.** A fresh clone lacks the merged commits. `gst.__restore_merged_commits` unpacks the
+1. **Find.** `gst.message.find_detached_commits` searches the history for the trailers.
+2. **Restore.** A fresh clone lacks the merged commits. `gst.restore.merged_commits` unpacks the
    missing commits from the messages. The packs go to a temporary directory first, for a check. So a
    damaged pack can't harm your repository.
 3. **Mark.** The history of a restored commit is missing. `git fsck` and `git gc` would fail. So
-   `gst.__update_shallow_marks` lists the commit in `.git/shallow`, like `git clone --depth`. Later,
+   `gst.shallow.update_marks` lists the commit in `.git/shallow`, like `git clone --depth`. Later,
    `git fetch --unshallow <subtree repository>` can bring the history. Then the next split removes
    the mark. A plain fetch doesn't get the history.
-4. **Check.** `gst.__check_sealed_tree` compares the files in the prefix with `git-subtree-tree`.
-   `split` stops if the files differ. Commits in the cache aren't checked again.
+4. **Check.** `gst.message.check_sealed_tree` compares the files in the prefix with
+   `git-subtree-tree`. `split` stops if the files differ. Commits in the cache aren't checked again.
 5. **Split.** The merged commit counts as a second parent. If there is a carried split commit,
-   `gst.__use_carried_split_commit` takes that commit.
+   `gst.carried.use` takes that commit.
 
 The carried split commit fits only if the files and the parents are still the same. Otherwise
 `split` makes a copy without the signature. If the parents changed, `split` also prints a warning,
@@ -918,7 +934,7 @@ Split commits never get the pack, `git-subtree-commit` or `git-subtree-tree` in 
   `git-subtree-commit` and no `git-subtree-tree`. After your `git commit`, you can add both:
 
   ```sh
-  git subtree seal --prefix=lib "$(git subtree split --prefix=lib)"
+  git st seal --prefix=lib "$(git st split --prefix=lib)"
   ```
 
 - **`seal`** updates the message of HEAD after you changed the files in the prefix. The carried
@@ -1151,23 +1167,23 @@ gitGraph
   all later commits:
 
   ```sh
-  git subtree seal                                 # for the last commit
-  git rebase --exec 'git subtree seal' <commit>^   # for <commit> and all after it
+  git st seal                                 # for the last commit
+  git rebase --exec 'git st seal' <commit>^   # for <commit> and all after it
   ```
 
 - **You can't change the commit anymore**, because the commit is published: accept the change. In a
   fresh clone, you may need the subtree commits first. Run `git fetch <repository> <ref>` for that.
 
   ```sh
-  git subtree split --prefix=vendor/lib --allow-modified
+  git st split --prefix=vendor/lib --allow-modified
   ```
 
 Without the trailers, `split` can't help. Find the old commit with `git reflog`, or copy the old
 message from the `BEGIN` line on.
 
-## Differences to the original
+## Differences to git subtree
 
-These things differ on purpose:
+"The original" is git's own `git subtree`. These things differ on purpose:
 
 - **The cache.** The original made a new cache for each run, and never removed any.
 - **A `+` before the branch in `push`.** The original ignored the `+`. Here, a `+` forces the push.

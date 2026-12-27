@@ -16,7 +16,7 @@ test_make_sure_exactly_the_right_set_of_files_ends_up_in_the_subp() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub1 || fail
     __test.create_commit "$test_count" main2 || fail
@@ -25,8 +25,8 @@ test_make_sure_exactly_the_right_set_of_files_ends_up_in_the_subp() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree merge --prefix="sub dir" FETCH_HEAD || exit 1
-        git subtree split --prefix="sub dir" --annotate="*" --branch \
+        git st merge --prefix="sub dir" FETCH_HEAD || exit 1
+        git st split --prefix="sub dir" --annotate="*" --branch \
             subproj-br --rejoin || exit 1
     ) || fail
     __test.create_commit "$test_count/sub proj" sub3 || fail
@@ -39,13 +39,13 @@ test_make_sure_exactly_the_right_set_of_files_ends_up_in_the_subp() {
     __test.create_commit "$test_count/sub proj" sub4 || fail
     (
         cd "$test_count" || exit 1
-        git subtree split --prefix="sub dir" --annotate="*" --branch \
+        git st split --prefix="sub dir" --annotate="*" --branch \
             subproj-br --rejoin || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub4 || fail
     (
         cd "$test_count" || exit 1
-        git subtree split --prefix="sub dir" --annotate="*" --branch \
+        git st split --prefix="sub dir" --annotate="*" --branch \
             subproj-br --rejoin || exit 1
     ) || fail
     (
@@ -70,7 +70,7 @@ test_make_sure_the_subproj_only_contains_commits_that_affect_the() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub1 || fail
     __test.create_commit "$test_count" main2 || fail
@@ -79,8 +79,8 @@ test_make_sure_the_subproj_only_contains_commits_that_affect_the() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree merge --prefix="sub dir" FETCH_HEAD || exit 1
-        git subtree split --prefix="sub dir" --annotate="*" --branch \
+        git st merge --prefix="sub dir" FETCH_HEAD || exit 1
+        git st split --prefix="sub dir" --annotate="*" --branch \
             subproj-br --rejoin || exit 1
     ) || fail
     __test.create_commit "$test_count/sub proj" sub3 || fail
@@ -93,13 +93,13 @@ test_make_sure_the_subproj_only_contains_commits_that_affect_the() {
     __test.create_commit "$test_count/sub proj" sub4 || fail
     (
         cd "$test_count" || exit 1
-        git subtree split --prefix="sub dir" --annotate="*" --branch \
+        git st split --prefix="sub dir" --annotate="*" --branch \
             subproj-br --rejoin || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub4 || fail
     (
         cd "$test_count" || exit 1
-        git subtree split --prefix="sub dir" --annotate="*" --branch \
+        git st split --prefix="sub dir" --annotate="*" --branch \
             subproj-br --rejoin || exit 1
     ) || fail
     (
@@ -126,7 +126,7 @@ test_make_sure_exactly_the_right_set_of_files_ends_up_in_the_main() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub1 || fail
     __test.create_commit "$test_count" main2 || fail
@@ -135,8 +135,8 @@ test_make_sure_exactly_the_right_set_of_files_ends_up_in_the_main() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree merge --prefix="sub dir" FETCH_HEAD || exit 1
-        git subtree split --prefix="sub dir" --annotate="*" --branch \
+        git st merge --prefix="sub dir" FETCH_HEAD || exit 1
+        git st split --prefix="sub dir" --annotate="*" --branch \
             subproj-br --rejoin || exit 1
     ) || fail
     __test.create_commit "$test_count/sub proj" sub3 || fail
@@ -149,13 +149,13 @@ test_make_sure_exactly_the_right_set_of_files_ends_up_in_the_main() {
     __test.create_commit "$test_count/sub proj" sub4 || fail
     (
         cd "$test_count" || exit 1
-        git subtree split --prefix="sub dir" --annotate="*" --branch \
+        git st split --prefix="sub dir" --annotate="*" --branch \
             subproj-br --rejoin || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub4 || fail
     (
         cd "$test_count" || exit 1
-        git subtree split --prefix="sub dir" --annotate="*" --branch \
+        git st split --prefix="sub dir" --annotate="*" --branch \
             subproj-br --rejoin || exit 1
     ) || fail
     (
@@ -165,7 +165,7 @@ test_make_sure_exactly_the_right_set_of_files_ends_up_in_the_main() {
     ) || fail
     (
         cd "$test_count" || exit 1
-        git subtree pull --prefix="sub dir" ./"sub proj" HEAD || exit 1
+        git st pull --prefix="sub dir" ./"sub proj" HEAD || exit 1
 
         __test.write_lines main1 main2 >chkm || exit 1
         __test.write_lines main-sub1 main-sub2 main-sub3 main-sub4 \
@@ -191,7 +191,7 @@ test_make_sure_each_filename_changed_exactly_once_in_the_entire_h() {
         cd "$test_count" || exit 1
         git config log.date relative || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub1 || fail
     __test.create_commit "$test_count" main2 || fail
@@ -200,8 +200,8 @@ test_make_sure_each_filename_changed_exactly_once_in_the_entire_h() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree merge --prefix="sub dir" FETCH_HEAD || exit 1
-        git subtree split --prefix="sub dir" --annotate="*" --branch \
+        git st merge --prefix="sub dir" FETCH_HEAD || exit 1
+        git st split --prefix="sub dir" --annotate="*" --branch \
             subproj-br --rejoin || exit 1
     ) || fail
     __test.create_commit "$test_count/sub proj" sub3 || fail
@@ -214,13 +214,13 @@ test_make_sure_each_filename_changed_exactly_once_in_the_entire_h() {
     __test.create_commit "$test_count/sub proj" sub4 || fail
     (
         cd "$test_count" || exit 1
-        git subtree split --prefix="sub dir" --annotate="*" --branch \
+        git st split --prefix="sub dir" --annotate="*" --branch \
             subproj-br --rejoin || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub4 || fail
     (
         cd "$test_count" || exit 1
-        git subtree split --prefix="sub dir" --annotate="*" --branch \
+        git st split --prefix="sub dir" --annotate="*" --branch \
             subproj-br --rejoin || exit 1
     ) || fail
     (
@@ -230,7 +230,7 @@ test_make_sure_each_filename_changed_exactly_once_in_the_entire_h() {
     ) || fail
     (
         cd "$test_count" || exit 1
-        git subtree pull --prefix="sub dir" ./"sub proj" HEAD || exit 1
+        git st pull --prefix="sub dir" ./"sub proj" HEAD || exit 1
 
         __test.write_lines main1 main2 >chkm || exit 1
         __test.write_lines sub1 sub2 sub3 sub4 >chks || exit 1
@@ -263,7 +263,7 @@ test_make_sure_the_rejoin_commits_never_make_it_into_subproj() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub1 || fail
     __test.create_commit "$test_count" main2 || fail
@@ -272,8 +272,8 @@ test_make_sure_the_rejoin_commits_never_make_it_into_subproj() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree merge --prefix="sub dir" FETCH_HEAD || exit 1
-        git subtree split --prefix="sub dir" --annotate="*" --branch \
+        git st merge --prefix="sub dir" FETCH_HEAD || exit 1
+        git st split --prefix="sub dir" --annotate="*" --branch \
             subproj-br --rejoin || exit 1
     ) || fail
     __test.create_commit "$test_count/sub proj" sub3 || fail
@@ -286,13 +286,13 @@ test_make_sure_the_rejoin_commits_never_make_it_into_subproj() {
     __test.create_commit "$test_count/sub proj" sub4 || fail
     (
         cd "$test_count" || exit 1
-        git subtree split --prefix="sub dir" --annotate="*" --branch \
+        git st split --prefix="sub dir" --annotate="*" --branch \
             subproj-br --rejoin || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub4 || fail
     (
         cd "$test_count" || exit 1
-        git subtree split --prefix="sub dir" --annotate="*" --branch \
+        git st split --prefix="sub dir" --annotate="*" --branch \
             subproj-br --rejoin || exit 1
     ) || fail
     (
@@ -302,13 +302,13 @@ test_make_sure_the_rejoin_commits_never_make_it_into_subproj() {
     ) || fail
     (
         cd "$test_count" || exit 1
-        git subtree pull --prefix="sub dir" ./"sub proj" HEAD || exit 1
+        git st pull --prefix="sub dir" ./"sub proj" HEAD || exit 1
         test "$(git log --pretty=format:"%s" HEAD^2 | grep -i split)" = \
             "" || exit 1
     ) || fail
 } >&"$_OUT" 2>&1
 
-# Make sure no "git subtree" tagged commits make it into subproj
+# Make sure no "git st" tagged commits make it into subproj
 test_make_sure_no_git_subtree_tagged_commits_make_it_into_subproj() {
     local test_count=58
     __test.create_repo "$test_count" || fail
@@ -318,7 +318,7 @@ test_make_sure_no_git_subtree_tagged_commits_make_it_into_subproj() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub1 || fail
     __test.create_commit "$test_count" main2 || fail
@@ -327,8 +327,8 @@ test_make_sure_no_git_subtree_tagged_commits_make_it_into_subproj() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree merge --prefix="sub dir" FETCH_HEAD || exit 1
-        git subtree split --prefix="sub dir" --annotate="*" --branch \
+        git st merge --prefix="sub dir" FETCH_HEAD || exit 1
+        git st split --prefix="sub dir" --annotate="*" --branch \
             subproj-br --rejoin || exit 1
     ) || fail
     __test.create_commit "$test_count/sub proj" sub3 || fail
@@ -341,13 +341,13 @@ test_make_sure_no_git_subtree_tagged_commits_make_it_into_subproj() {
     __test.create_commit "$test_count/sub proj" sub4 || fail
     (
         cd "$test_count" || exit 1
-        git subtree split --prefix="sub dir" --annotate="*" --branch \
+        git st split --prefix="sub dir" --annotate="*" --branch \
             subproj-br --rejoin || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub4 || fail
     (
         cd "$test_count" || exit 1
-        git subtree split --prefix="sub dir" --annotate="*" --branch \
+        git st split --prefix="sub dir" --annotate="*" --branch \
             subproj-br --rejoin || exit 1
     ) || fail
     (
@@ -357,7 +357,7 @@ test_make_sure_no_git_subtree_tagged_commits_make_it_into_subproj() {
     ) || fail
     (
         cd "$test_count" || exit 1
-        git subtree pull --prefix="sub dir" ./"sub proj" HEAD || exit 1
+        git st pull --prefix="sub dir" ./"sub proj" HEAD || exit 1
 
         # They are meaningless to subproj since one side of the merge refers to
         # the mainline
@@ -366,7 +366,7 @@ test_make_sure_no_git_subtree_tagged_commits_make_it_into_subproj() {
     ) || fail
 } >&"$_OUT" 2>&1
 
-# Make sure "git subtree split" find the correct parent
+# Make sure "git st split" find the correct parent
 test_make_sure_git_subtree_split_find_the_correct_parent() {
     local test_count=59
     __test.create_repo "$test_count" || fail
@@ -376,19 +376,19 @@ test_make_sure_git_subtree_split_find_the_correct_parent() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count/sub proj" sub2 || fail
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
         git branch subproj-ref FETCH_HEAD || exit 1
-        git subtree merge --prefix="sub dir" FETCH_HEAD || exit 1
+        git st merge --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub1 || fail
     (
         cd "$test_count" || exit 1
-        git subtree split --prefix="sub dir" --branch subproj-br || exit 1
+        git st split --prefix="sub dir" --branch subproj-br || exit 1
 
         # at this point, the new commit parent should be subproj-ref, if it is
         # not, something went wrong (the "newparent" of "HEAD~" commit should
@@ -409,18 +409,18 @@ test_split_a_new_subtree_without_onto_option() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count/sub proj" sub2 || fail
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree merge --prefix="sub dir" FETCH_HEAD || exit 1
+        git st merge --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub1 || fail
     (
         cd "$test_count" || exit 1
-        git subtree split --prefix="sub dir" --branch subproj-br || exit 1
+        git st split --prefix="sub dir" --branch subproj-br || exit 1
     ) || fail
     mkdir "$test_count"/"sub dir2" || fail
     __test.create_commit "$test_count" "sub dir2"/main-sub2 || fail
@@ -430,7 +430,7 @@ test_split_a_new_subtree_without_onto_option() {
         # also test that we still can split out an entirely new subtree
         # if the parent of the first commit in the tree is not empty,
         # then the new subtree has accidentally been attached to something
-        git subtree split --prefix="sub dir2" --branch subproj2-br || exit 1
+        git st split --prefix="sub dir2" --branch subproj2-br || exit 1
         test "$(git log --pretty=format:%P -1 subproj2-br)" = "" || exit 1
     ) || fail
 } >&"$_OUT" 2>&1
@@ -446,24 +446,24 @@ test_verify_one_file_change_per_commit() {
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
         git branch sub1 FETCH_HEAD || exit 1
-        git subtree add --prefix="sub dir" sub1 || exit 1
+        git st add --prefix="sub dir" sub1 || exit 1
     ) || fail
     __test.create_commit "$test_count/sub proj" sub2 || fail
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree merge --prefix="sub dir" FETCH_HEAD || exit 1
+        git st merge --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub1 || fail
     (
         cd "$test_count" || exit 1
-        git subtree split --prefix="sub dir" --branch subproj-br || exit 1
+        git st split --prefix="sub dir" --branch subproj-br || exit 1
     ) || fail
     mkdir "$test_count"/"sub dir2" || fail
     __test.create_commit "$test_count" "sub dir2"/main-sub2 || fail
     (
         cd "$test_count" || exit 1
-        git subtree split --prefix="sub dir2" --branch subproj2-br || exit 1
+        git st split --prefix="sub dir2" --branch subproj2-br || exit 1
 
         git log --format="%H" >commit-list || exit 1
         while read -r commit; do
@@ -483,7 +483,7 @@ test_push_split_to_subproj() {
     (
         cd "$test_count" || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree add --prefix="sub dir" FETCH_HEAD || exit 1
+        git st add --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub1 || fail
     __test.create_commit "$test_count" main2 || fail
@@ -494,12 +494,12 @@ test_push_split_to_subproj() {
         git branch sub-branch-1 || exit 1
         cd .. || exit 1
         git fetch ./"sub proj" HEAD || exit 1
-        git subtree merge --prefix="sub dir" FETCH_HEAD || exit 1
+        git st merge --prefix="sub dir" FETCH_HEAD || exit 1
     ) || fail
     __test.create_commit "$test_count" "sub dir"/main-sub3 || fail
     (
         cd "$test_count" || exit 1
-        git subtree push ./"sub proj" --prefix "sub dir" sub-branch-1 || exit 1
+        git st push ./"sub proj" --prefix "sub dir" sub-branch-1 || exit 1
         cd ./"sub proj" || exit 1
         git checkout sub-branch-1 || exit 1
         test "$(__test.last_commit_subject)" = "sub dir/main-sub3" || exit 1
@@ -516,11 +516,11 @@ test_split_ignore_joins_respects_subtree_add() {
         __test.create_subtree_add . mksubtree sub sub1 || exit 1
         __test.commit sub/sub2 || exit 1
         __test.commit main_must_not_be_in_subtree2 || exit 1
-        git subtree split --prefix sub -b first_split --rejoin || exit 1
+        git st split --prefix sub -b first_split --rejoin || exit 1
         __test.commit sub/sub3 || exit 1
-        no_ignore_joins="$(git subtree split --prefix sub \
+        no_ignore_joins="$(git st split --prefix sub \
             -b no_ignore_joins)" || exit 1
-        ignore_joins="$(git subtree split --prefix sub --ignore-joins \
+        ignore_joins="$(git st split --prefix sub --ignore-joins \
             -b ignore_joins)" || exit 1
         git checkout ignore_joins || exit 1
         __test.path_is_file sub1.t || exit 1
@@ -545,7 +545,7 @@ test_split_links_out_of_tree_pre_rejoin_commits_with_post_rejoin() {
         mkdir sub || exit 1
         __test.commit sub/sub1 || exit 1
         __test.commit sub/sub2 || exit 1
-        git subtree split --prefix sub --rejoin || exit 1
+        git st split --prefix sub --rejoin || exit 1
         test "$(git rev-list --count HEAD)" -eq 6 || exit 1
         git checkout sub/sub1 || exit 1
         git checkout -b new_work_based_on_prejoin || exit 1
@@ -553,7 +553,7 @@ test_split_links_out_of_tree_pre_rejoin_commits_with_post_rejoin() {
         git checkout main || exit 1
         git merge --no-ff new_work_based_on_prejoin || exit 1
         __test.commit sub/sub3 || exit 1
-        git subtree split -d --prefix sub -b second_split || exit 1
+        git st split -d --prefix sub -b second_split || exit 1
         git checkout second_split || exit 1
         __test.path_is_file sub1.t || exit 1
         __test.path_is_file sub2.t || exit 1
@@ -583,7 +583,7 @@ test_split_preserves_merges_with_unrelated_history() {
         test "$(git rev-parse "HEAD^1^{tree}")" = \
             "$(git rev-parse "HEAD^2^{tree}")" || exit 1
         __test.commit sub/sub2 || exit 1
-        git subtree split -d --prefix sub -b split_of_merges || exit 1
+        git st split -d --prefix sub -b split_of_merges || exit 1
         test "$(git rev-list --count split_of_merges)" -eq 4 || exit 1
         test -n "$(git rev-list --merges HEAD~)" || exit 1
     ) || fail
@@ -625,9 +625,9 @@ test_subtree_descendant_check() {
         git merge -m "merge should be skipped on subtree" \
             no_subtree_work_branch || exit 1
 
-        git subtree split --prefix folder_subtree/ --branch subtree_tip \
+        git st split --prefix folder_subtree/ --branch subtree_tip \
             main || exit 1
-        git subtree split --prefix folder_subtree/ --branch subtree_branch \
+        git st split --prefix folder_subtree/ --branch subtree_branch \
             branch || exit 1
         test "$(git rev-list --count subtree_tip..subtree_branch)" = 0 || exit 1
     ) || fail
