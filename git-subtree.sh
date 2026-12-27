@@ -85,6 +85,7 @@ gst.__normalize_args() {
     spec+=" <repository> <ref>$nl"
     spec+="git subtree push  --prefix=<prefix> [-S[=<key-id>]]"
     spec+=" <repository> <refspec>$nl"
+    spec+="git subtree fetch --prefix=<prefix> <repository> [<ref>]$nl"
     spec+="git subtree unpack [--prefix=<prefix>] [--stdout] [<commit>...]$nl"
     spec+="git subtree seal [--prefix=<prefix>] [-S[=<key-id>]] [<commit>]$nl"
     spec+="git subtree drop-cache [--prefix=<prefix>]$nl"
@@ -97,7 +98,8 @@ gst.__normalize_args() {
     spec+="allow-modified  split detached commits changed since the merge$nl"
     spec+="annotate=     add a prefix to commit message of new commits$nl"
     spec+="b,branch!=    create a new branch from the split subtree$nl"
-    spec+="f,force       move --branch even where it doesn't fast-forward$nl"
+    spec+="f,force       move --branch even where it doesn't fast-forward;"
+    spec+=" with 'fetch', move tags$nl"
     spec+="cache         use the cache of earlier splits (default)$nl"
     spec+="ignore-joins  ignore prior --rejoin commits$nl"
     spec+="onto=         try connecting new tree to an existing one$nl"
@@ -113,6 +115,9 @@ gst.__normalize_args() {
     spec+=" merge commit$nl"
     spec+="S,gpg-sign?key-id   GPG-sign commits. The keyid argument is optional"
     spec+=" and defaults to the committer identity$nl"
+    spec+=" options for 'push', 'pull' and 'fetch'$nl"
+    spec+="tags          also bring over the tags <prefix>/<tag>$nl"
+    spec+="sign-tags     sign signed tags again, which 'push' changes$nl"
     spec+=" options for 'unpack'$nl"
     spec+="stdout!       print the pack of a detached commit$nl"
     [[ $# -ne 0 ]] || set -- -h
@@ -137,8 +142,9 @@ gst.__edits_by_default() {
 # and --rejoin first, which decide the options allowed, for clearer errs.
 # $1: Name of the result dict holding the args: the command, and the number of
 #   args up to and with it (count); the booleans quiet, debug, rejoin, force,
-#   cache, ignore_joins, allow_modified, squash, detached, edit and stdout,
-#   true or false; and prefix, branch, onto, annotate, message and gpg_sign
+#   cache, ignore_joins, allow_modified, squash, detached, edit, stdout, tags
+#   and sign_tags, true or false; and prefix, branch, onto, annotate, message
+#   and gpg_sign
 # ${@:2}: normalized arguments
 gst.parse_args() {
     local -n __dic_ref="$1"
@@ -154,15 +160,24 @@ gst.parse_args() {
     done
     local command="${*:count+2:1}"
     local allow_split=false allow_addmerge=false allow_edit=false
-    local allow_unpack=false
+    local allow_unpack=false allow_force=false allow_tags=false
+    local allow_sign_tags=false
     # shellcheck disable=SC2034 # read by gst.__set_option
     case "$command" in
     add | merge | pull) allow_addmerge=true allow_edit=true ;;
     # With --rejoin, they also add or merge
     split | push) allow_split=true allow_addmerge="$rejoin" ;;
+    fetch) ;;
     unpack) allow_unpack=true ;;
     seal | drop-cache) ;;
     *) gst.crt "unknown command '$command'" ;;
+    esac
+    # shellcheck disable=SC2034 # read by gst.__set_option
+    case "$command" in
+    split) allow_force=true ;;
+    push) allow_force=true allow_tags=true allow_sign_tags=true ;;
+    pull) allow_tags=true ;;
+    fetch) allow_force=true allow_tags=true ;;
     esac
     local detached=''
     detached=$(git config --type=bool --default=false subtree.detached) || exit
@@ -170,10 +185,12 @@ gst.parse_args() {
     __dic_ref=([command]="$command" [count]=$((count + 2)) [rejoin]="$rejoin"
         [quiet]=false [debug]=false [force]=false [cache]=true
         [ignore_joins]=false [allow_modified]=false [squash]=false
-        [detached]="$detached" [edit]=false [stdout]=false)
+        [detached]="$detached" [edit]=false [stdout]=false
+        [tags]=false [sign_tags]=false)
 
     # Set an option, if the command takes it, else stop. Only while parsing.
-    # $1: commands that take it: split, addmerge, edit, unpack, or all
+    # $1: commands that take it: split, addmerge, edit, unpack, force, tags,
+    #     sign_tags, or all
     # $2 (optional): key of the option
     # $3 (optional): its value
     gst.__set_option() {
@@ -198,7 +215,7 @@ gst.parse_args() {
         --branch=*) gst.__set_option split branch "$value" ;;
         --allow-modified) gst.__set_option split allow_modified "$value" ;;
         --no-allow-modified) gst.__set_option split allow_modified "$value" ;;
-        --force | --no-force) gst.__set_option split force "$value" ;;
+        --force | --no-force) gst.__set_option force force "$value" ;;
         --onto=*) gst.__set_option split onto "$value" ;;
         --no-onto) gst.__set_option split onto ;;
         --rejoin | --no-rejoin) gst.__set_option split ;;
@@ -211,6 +228,10 @@ gst.parse_args() {
         --no-detached) gst.__set_option addmerge detached "$value" ;;
         --edit) gst.__set_option edit edit "$value" && edit_given=true ;;
         --no-edit) gst.__set_option edit edit "$value" && edit_given=true ;;
+        --tags | --no-tags) gst.__set_option tags tags "$value" ;;
+        --sign-tags | --no-sign-tags)
+            gst.__set_option sign_tags sign_tags "$value"
+            ;;
         --stdout) gst.__set_option unpack stdout "$value" ;;
         --gpg-sign=* | --gpg-sign | --no-gpg-sign)
             gst.__set_option all gpg_sign "$opt"
@@ -240,8 +261,8 @@ gst.main() {
     log_quiet="${opts[quiet]}"
     log_debug="${opts[debug]}"
 
-    # Check the prefix: split checks it later against the commit, and
-    # unpack, seal and drop-cache don't need one
+    # Check the prefix: split checks it later against the commit, fetch can
+    # run before the add, and unpack, seal and drop-cache don't need one
     local prefix="${opts[prefix]}"
     [[ -n "$prefix" ||
         "${opts[command]}" =~ ^(unpack|seal|drop-cache)$ ]] ||
@@ -249,10 +270,13 @@ gst.main() {
     case "${opts[command]}" in
     add) [[ ! -e "$prefix" ]] ||
         gst.crt "prefix '$prefix' already exists." ;;
-    split | unpack | seal | drop-cache) ;;
+    split | fetch | unpack | seal | drop-cache) ;;
     *) [[ -e "$prefix" ]] ||
         gst.crt "'$prefix' does not exist; use 'git subtree add'" ;;
     esac
+
+    ! "${opts[sign_tags]}" || "${opts[tags]}" ||
+        gst.crt "--sign-tags needs --tags."
 
     # Refuse what detached subtrees can't do
     ! "${opts[detached]}" || ! "${opts[squash]}" ||
@@ -1627,6 +1651,424 @@ gst.__edit_message() {
     __res_ref="$edited"
 }
 
+# Tags ========================================================================
+
+# A tag of the subtree has the prefix as its first part in this repository,
+# e.g. lib/v1, and points to a commit of the main history. So pushing it to
+# the remote of the main project doesn't take the history of the subtree
+# along. In the repository of the subtree it is v1, on the split commit of
+# that commit. An annotated tag holds its commit and its name, so it needs a
+# new object there. The rest stays, which gives the same hash each time.
+
+# Get the start of the names of a subtree's tags. Write what a ref can't have
+# as %XX, such as blanks, and `%` itself to keep different names apart.
+# $1: directory of the subtree
+# $2: name of the result variable holding it, with a slash at the end
+gst.__get_tag_prefix() {
+    local -n __res_ref="$2"
+    local encoded='' char='' code='' i=0
+    for ((i = 0; i < ${#1}; i++)); do
+        char="${1:i:1}"
+        [[ "$char" != [[:cntrl:]\ ~^:?*[\\%] ]] ||
+            printf -v code '%%%02X' "'$char"
+        [[ "$char" != [[:cntrl:]\ ~^:?*[\\%] ]] || char="$code"
+        encoded+="$char"
+    done
+    # Refs also can't have `..`, `@{`, or parts like `.name` and `name.lock`
+    encoded="/$encoded/"
+    encoded="${encoded//\/.//%2E}"
+    encoded="${encoded//../.%2E}"
+    encoded="${encoded//.lock\//%2Elock/}"
+    encoded="${encoded//@\{/@%7B}"
+    local configured=''
+    configured=$(git config --default='' subtree.tagPrefix) || exit
+    git check-ref-format "refs/tags/$configured${encoded#/}x" ||
+        gst.crt "subtree.tagPrefix '$configured' can't start a tag name"
+    __res_ref="$configured${encoded#/}"
+}
+
+# Map the commits in the history of a commit that have the subtree, also an
+# empty one, to their split commits.
+# $1: name of the options dict
+# $2: commit
+# $3: repository to fetch split commits from
+# $4: name of the result dict holding the split commit of each
+gst.__map_history() {
+    gst.__assert test $# = 4
+    local -n __opts_ref="$1" __dic_ref="$4"
+    __dic_ref=()
+    # Only split, and take the results of the split that push did before
+    # shellcheck disable=SC2034 # read through a nameref
+    local -A split_opts=()
+    local key='' tmp=''
+    gst.__tmp_dir tmp
+    for key in "${!__opts_ref[@]}"; do
+        split_opts["$key"]="${__opts_ref[$key]}"
+    done
+    # shellcheck disable=SC2034 # read through a nameref
+    split_opts[rejoin]=false split_opts[branch]='' split_opts[cache]=true
+    # shellcheck disable=SC2034 # read through a nameref
+    split_opts[map_file]="$tmp/map"
+    local split_commit=''
+    split_commit=$(gst.split split_opts "$2" "$3") || exit
+
+    # List the commits, without those of the subtree's own history, which
+    # merges brought in. Look up which have the directory.
+    local -a commits=() types=()
+    git rev-list --topo-order "$2" "^$split_commit" >"$tmp/commits" || exit
+    mapfile -t commits <"$tmp/commits"
+    [[ ${#commits[@]} -ne 0 ]] || return 0
+    printf '%s\n' "${commits[@]/%/":${__opts_ref[dir]}"}" >"$tmp/names" ||
+        exit
+    git cat-file --batch-check='%(objecttype)' \
+        <"$tmp/names" >"$tmp/types" || exit
+    mapfile -t types <"$tmp/types"
+
+    # Split leaves out what is older than a rejoin. So split the newest
+    # commit that has no result yet, until all have one.
+    local -A split_of=()
+    gst.__read_map "$tmp/map" split_of
+    local -A split_trees=()
+    local commit='' empty_tree='' i=0
+    gst.__get_empty_tree empty_tree
+    for i in "${!commits[@]}"; do
+        commit="${commits[i]}"
+        # Without the directory, take only commits with an empty split
+        # commit. The others are squashes, or older than the subtree.
+        [[ "${types[i]}" == tree ]] || {
+            split_commit="${split_of[$commit]}"
+            [[ -n "$split_commit" ]] || continue
+            [[ -v split_trees[$split_commit] ]] ||
+                gst.__get_toptree_for_commit \
+                    "$split_commit" "split_trees[$split_commit]"
+            [[ "${split_trees[$split_commit]}" == "$empty_tree" ]] || continue
+        }
+        [[ -v split_of[$commit] ]] || {
+            # Run it in a subshell, as it exits at the end
+            (gst.split split_opts "$commit" "$3") >/dev/null || exit
+            gst.__read_map "$tmp/map" split_of
+        }
+        [[ ! -v split_of[$commit] ]] ||
+            __dic_ref["$commit"]="${split_of[$commit]}"
+    done
+}
+
+# Read the split commits that a split wrote to a file.
+# $1: file, with a commit and its split commit on each line
+# $2: name of the dict to add them to, unless it has the commit already
+gst.__read_map() {
+    local -n __dic_ref="$2"
+    local oldrev='' newrev=''
+    while read -r oldrev newrev; do
+        [[ -v __dic_ref[$oldrev] ]] || __dic_ref["$oldrev"]="$newrev"
+    done <"$1"
+}
+
+# Read an annotated tag of a commit.
+# $1: id of the tag object
+# $2: name of the result dict holding its header without object, type and
+#     tag, mostly the tagger; the message, without a signature; and signed,
+#     true or false. Empty if it isn't the tag of a commit.
+gst.__read_tag() {
+    local -n __dic_ref="$2"
+    __dic_ref=()
+    local text='' line='' header='' type=''
+    # Keep line breaks at the end, which $(...) drops
+    text=$(git cat-file tag "$1" && printf x) || exit
+    text="${text%x}"
+    local message="${text#*$'\n\n'}" signed=false
+    while read -r line; do
+        case "$line" in
+        'type '*) type="${line#type }" ;;
+        'tagger '*) header+="$line"$'\n' ;;
+        esac
+    done <<<"${text%%$'\n\n'*}"
+    [[ "$type" == commit ]] || return 0
+    # Cut the signature off, which is the end of the message
+    local marker='' body=$'\n'"$message"
+    for marker in 'PGP SIGNATURE' 'PGP MESSAGE' 'SSH SIGNATURE' \
+        'SIGNED MESSAGE'; do
+        [[ "$body" == *$'\n'"-----BEGIN $marker-----"* ]] || continue
+        body="${body%$'\n'"-----BEGIN $marker-----"*}"$'\n'
+        signed=true
+    done
+    # shellcheck disable=SC2034 # read by the callers
+    __dic_ref=([header]="$header" [message]="${body#$'\n'}"
+        [signed]="$signed")
+}
+
+# Write an annotated tag for another commit, with another name.
+# $1: name of the dict of the tag, from gst.__read_tag
+# $2: commit
+# $3: name of the tag
+# $4: name of the result variable holding the id of the tag object
+gst.__write_tag() {
+    local -n __tag_ref="$1" __res_ref="$4"
+    __res_ref=$(printf 'object %s\ntype commit\ntag %s\n%s\n%s' \
+        "$2" "$3" "${__tag_ref[header]}" "${__tag_ref[message]}" |
+        git hash-object -t tag -w --stdin) || exit
+}
+
+# Write a signed tag like gst.__write_tag, from the user, with the date of the
+# old tag. Only `git tag` can sign one, and only while it makes a ref of that
+# name, which may be taken here. So run it in an empty repository that shares
+# the objects of this one, with the settings for signatures.
+# $1: name of the dict of the tag, from gst.__read_tag
+# $2: commit
+# $3: name of the tag
+# $4: name of the result variable holding the id of the tag object
+gst.__sign_tag() {
+    local -n __tag_ref="$1" __res_ref="$4"
+    local tmp='' objects='' format='' setting='' date=''
+    gst.__tmp_dir tmp
+    objects=$(git rev-parse --path-format=absolute --git-path objects) || exit
+    format=$(git rev-parse --show-object-format) || exit
+    printf '%s' "${__tag_ref[message]}" >"$tmp/tag-message" || exit
+    # This fails without any such setting, which is fine
+    git config -z --get-regexp '^(user|committer|gpg)\.' >"$tmp/settings"
+    date="${__tag_ref[header]##*> }"
+    __res_ref=$(
+        export GIT_CONFIG_COUNT=0
+        while IFS= read -r -d '' setting; do
+            [[ "$setting" == *$'\n'* ]] || continue
+            export "GIT_CONFIG_KEY_$GIT_CONFIG_COUNT=${setting%%$'\n'*}"
+            export "GIT_CONFIG_VALUE_$GIT_CONFIG_COUNT=${setting#*$'\n'}"
+            GIT_CONFIG_COUNT=$((GIT_CONFIG_COUNT + 1))
+        done <"$tmp/settings"
+        [[ -z "$date" ]] || export GIT_COMMITTER_DATE="@${date%$'\n'}"
+        git init -q --bare --object-format="$format" "$tmp/tags.git" >&2 ||
+            exit
+        export GIT_DIR="$tmp/tags.git" GIT_OBJECT_DIRECTORY="$objects"
+        git tag -f -s --cleanup=verbatim -F "$tmp/tag-message" \
+            -- "$3" "$2" >&2 || exit
+        git rev-parse "refs/tags/$3"
+    ) || gst.crt "can't sign tag '$3'"
+}
+
+# Get the tags of a repository.
+# $1: repository
+# $2: name of the result dict holding the id of each: of the tag object, or of
+#     the commit without one
+# $3: name of the dict to add the commits of tag objects to
+gst.__list_remote_tags() {
+    local -n __dic_ref="$2" __commits_ref="$3"
+    __dic_ref=()
+    local tmp='' id='' name=''
+    gst.__tmp_dir tmp
+    git ls-remote --tags "$1" >"$tmp/remote-tags" || exit
+    while IFS=$'\t' read -r id name; do
+        name="${name#refs/tags/}"
+        # Skip names that would mean something else in a refspec
+        [[ "$name" != *[[:cntrl:]\ ~:?*[\\]* ]] || continue
+        # Git lists the commit of a tag object as <name>^{}
+        [[ "$name" != *'^{}' ]] || __commits_ref["${name%'^{}'}"]="$id"
+        [[ "$name" == *'^'* ]] || __dic_ref["$name"]="$id"
+    done <"$tmp/remote-tags"
+}
+
+# Find the subtree below another one that a tag belongs to: a/b/v1 can be the
+# tag b/v1 of a, or v1 of a/b.
+# $1: directory of the subtree
+# $2: name of the tag in it
+# $3: name of the result variable holding its directory, empty if none
+gst.__find_nested_subtree() {
+    local -n __res_ref="$3"
+    __res_ref=''
+    local rest="$2" below="$1" found=''
+    while [[ "$rest" == */* ]]; do
+        below+="/${rest%%/*}"
+        rest="${rest#*/}"
+        found=$(git log -1 --format=%H \
+            --grep="^git-subtree-dir: $below/*\$") || exit
+        [[ -z "$found" ]] || __res_ref="$below"
+    done
+}
+
+# Find the tags of the subtree to push with a commit, and translate them.
+# Stop if one can't be pushed, before anything is.
+# $1: name of the options dict
+# $2: commit of the main history
+# $3: repository
+# $4: name of the result array holding a refspec for each
+gst.__find_tags_to_push() {
+    gst.__assert test $# = 4
+    local -n __opts_ref="$1" __res_ref="$4"
+    __res_ref=()
+    local dir="${__opts_ref[dir]}" tag_prefix='' tmp=''
+    gst.__get_tag_prefix "$dir" tag_prefix
+    gst.__tmp_dir tmp
+
+    # Take the tags in the history of the commit, and name the others
+    local ref="refs/tags/$tag_prefix" name='' id='' type='' commit=''
+    local -A merged=()
+    local -a outside=() tags=()
+    git for-each-ref --merged="$2" --format='%(refname)' "$ref" \
+        >"$tmp/merged" || exit
+    while read -r name; do merged["$name"]=; done <"$tmp/merged"
+    git for-each-ref "$ref" --format='%(refname) %(objectname) %(objecttype)
+%(*objectname)' >"$tmp/tags" || exit
+    while read -r name id type && read -r commit; do
+        [[ -v merged[$name] ]] || outside+=("${name#refs/tags/}")
+        [[ ! -v merged[$name] ]] || tags+=("$name $id $type $commit")
+    done <"$tmp/tags"
+    [[ ${#outside[@]} -eq 0 ]] || gst.wrn "these tags aren't in the history" \
+        "of the pushed commit, and stay here: ${outside[*]}"
+    [[ ${#tags[@]} -ne 0 ]] || return 0
+
+    # Look up the split commits, and the tags that the repository has. Ask
+    # where the push goes, which can differ from where a fetch goes.
+    local -A split_commits=() remote_tags=() remote_commits=()
+    gst.__map_history "$1" "$2" "$3" split_commits
+    local url="$3"
+    url=$(git remote get-url --push "$3" 2>/dev/null) || url="$3"
+    gst.__list_remote_tags "$url" remote_tags remote_commits
+
+    local tag='' full_name='' split_commit='' existing='' nested=''
+    local -A tag_dict=()
+    local -a moved=() signed=()
+    for tag in "${tags[@]}"; do
+        read -r name id type commit <<<"$tag"
+        [[ "$type" == tag ]] || commit="$id"
+        full_name="${name#refs/tags/}"
+        name="${full_name#"$tag_prefix"}"
+        gst.__find_nested_subtree "$dir" "$name" nested
+        [[ -z "$nested" ]] || {
+            gst.wrn "skipping tag '$full_name', which is of '$nested'"
+            continue
+        }
+        split_commit="${split_commits[$commit]}"
+        [[ -n "$split_commit" ]] || {
+            gst.wrn "skipping tag '$full_name': its commit has no '$dir'," \
+                "or is of the subtree's own history"
+            continue
+        }
+        # Skip what is there already, also with another signature or message
+        existing="${remote_commits[$name]:-${remote_tags[$name]}}"
+        [[ "$existing" != "$split_commit" ]] || continue
+        [[ -z "$existing" ]] || {
+            moved+=("$name")
+            continue
+        }
+        # Push the split commit itself, or a new tag object for it
+        [[ "$type" == tag ]] || {
+            __res_ref+=("$split_commit:refs/tags/$name")
+            continue
+        }
+        gst.__read_tag "$id" tag_dict
+        [[ ${#tag_dict[@]} -ne 0 ]] || {
+            gst.wrn "skipping tag '$full_name', which is a tag of a tag"
+            continue
+        }
+        ! "${tag_dict[signed]}" || "${__opts_ref[sign_tags]}" || {
+            signed+=("$full_name")
+            continue
+        }
+        "${tag_dict[signed]}" ||
+            gst.__write_tag tag_dict "$split_commit" "$name" id
+        ! "${tag_dict[signed]}" ||
+            gst.__sign_tag tag_dict "$split_commit" "$name" id
+        __res_ref+=("$id:refs/tags/$name")
+    done
+    [[ ${#moved[@]} -eq 0 ]] || gst.crt "nothing pushed, as '$3' has these" \
+        "tags on other commits: ${moved[*]}"
+    [[ ${#signed[@]} -eq 0 ]] || gst.crt "nothing pushed, as these tags are" \
+        "signed, and the signatures don't fit the split commits:" \
+        "${signed[*]}"$'\n'"hint: use --sign-tags to sign them again."
+}
+
+# Make the tags of the subtree's repository here, on the oldest commits of
+# HEAD's history that split into the tagged commits.
+# $1: name of the options dict
+# $2: repository
+gst.__fetch_tags() {
+    gst.__assert test $# = 2
+    local -n __opts_ref="$1"
+    local tag_prefix='' tmp=''
+    gst.__get_tag_prefix "${__opts_ref[dir]}" tag_prefix
+    gst.__tmp_dir tmp
+    local -A remote_tags=() remote_commits=() split_commits=()
+    gst.__list_remote_tags "$2" remote_tags remote_commits
+    [[ ${#remote_tags[@]} -ne 0 ]] || {
+        gst.inf >&2 "'$2' has no tags."
+        return
+    }
+
+    # Find the oldest commit for each split commit. Skip commits that split
+    # into themselves: they are of the subtree's own history.
+    local -A oldest=()
+    local commit='' split_commit=''
+    gst.__map_history "$1" HEAD "$2" split_commits
+    git rev-list --topo-order --reverse HEAD >"$tmp/history" || exit
+    while read -r commit; do
+        split_commit="${split_commits[$commit]}"
+        [[ -n "$split_commit" && "$split_commit" != "$commit" ]] || continue
+        [[ -v oldest[$split_commit] ]] || oldest["$split_commit"]="$commit"
+    done <"$tmp/history"
+
+    # Get the commits of the tags that are here already
+    local -A local_commits=()
+    local name='' id=''
+    git for-each-ref "refs/tags/$tag_prefix" --format='%(refname) %(objectname)
+%(*objectname)' >"$tmp/tags" || exit
+    while read -r name id && read -r commit; do
+        local_commits["${name#"refs/tags/$tag_prefix"}"]="${commit:-$id}"
+    done <"$tmp/tags"
+
+    # Choose the tags to make, in the order of versions
+    local -a names=() chosen=() objects=() unmatched=() moved=()
+    printf '%s\n' "${!remote_tags[@]}" >"$tmp/names" || exit
+    LC_ALL=C sort -V -o "$tmp/names" "$tmp/names" || exit
+    mapfile -t names <"$tmp/names"
+    local current=''
+    for name in "${names[@]}"; do
+        commit="${remote_commits[$name]:-${remote_tags[$name]}}"
+        # Leave a tag that is right already, also on a later commit
+        current="${local_commits[$name]}"
+        [[ -z "$current" || "${split_commits[$current]}" != "$commit" ]] ||
+            continue
+        [[ -v oldest[$commit] ]] || {
+            unmatched+=("$name")
+            continue
+        }
+        [[ -z "$current" ]] || "${__opts_ref[force]}" || {
+            moved+=("$tag_prefix$name")
+            continue
+        }
+        chosen+=("$name")
+        [[ ! -v remote_commits[$name] ]] || objects+=("refs/tags/$name")
+    done
+
+    # Get the tag objects, without making refs of their names
+    [[ ${#objects[@]} -eq 0 ]] || git fetch -q --no-tags \
+        --no-write-fetch-head "$2" "${objects[@]}" || exit
+    # Translate them, and make all tags at once
+    local -A tag_dict=()
+    local -a unsigned=()
+    for name in "${chosen[@]}"; do
+        commit="${remote_commits[$name]:-${remote_tags[$name]}}"
+        id="${oldest[$commit]}"
+        [[ ! -v remote_commits[$name] ]] || {
+            gst.__read_tag "${remote_tags[$name]}" tag_dict
+            [[ ${#tag_dict[@]} -ne 0 ]] || {
+                gst.wrn "skipping tag '$name', which is a tag of a tag"
+                continue
+            }
+            ! "${tag_dict[signed]}" || unsigned+=("$tag_prefix$name")
+            gst.__write_tag tag_dict "$id" "$tag_prefix$name" id
+        }
+        printf 'update refs/tags/%s %s\n' "$tag_prefix$name" "$id" >&3 || exit
+        gst.inf >&2 "Tagged ${oldest[$commit]} as '$tag_prefix$name'"
+    done 3>"$tmp/updates"
+    git update-ref --stdin <"$tmp/updates" || exit
+
+    [[ ${#unsigned[@]} -eq 0 ]] || gst.wrn "these tags lost their" \
+        "signatures, which fit only the split commits: ${unsigned[*]}"
+    [[ ${#unmatched[@]} -eq 0 ]] || gst.inf >&2 "No commit of HEAD's history" \
+        "splits into these tags of '$2': ${unmatched[*]}"
+    [[ ${#moved[@]} -eq 0 ]] || gst.crt "these tags exist on other commits:" \
+        "${moved[*]}"$'\n'"hint: use --force to move them."
+}
+
 # Commands ====================================================================
 
 # Add a commit, or a ref of a repository, as the subtree.
@@ -1725,7 +2167,8 @@ gst.__add_commit() {
 }
 
 # Split the history of the subtree, and print its last commit.
-# $1: name of the options dict
+# $1: name of the options dict. With the key map_file, which no option sets,
+#     write the split commits of all commits to that file.
 # $2 (optional): commit to split, HEAD by default
 # $3 (optional): repository to fetch split commits from
 gst.split() {
@@ -1830,6 +2273,8 @@ gst.split() {
     gst.__cache_save "$cachedir" split_cache split_notree "$rev" \
         "$latest_new" "$dir" "${tips[@]}"
     gst.__cache_prune "$cachedir"
+    [[ -z "${__opts_ref[map_file]}" ]] ||
+        cp -- "$cachedir/map" "${__opts_ref[map_file]}" || exit
 
     # Merge the split history back, as an add the first time, with the
     # message of a rejoin
@@ -2092,7 +2537,7 @@ gst.seal() {
     [[ -z "$split_commit" ]] ||
         gst.__check_object_ids git-subtree-commit HEAD "$split_commit"
 
-    # Get the prefix from the options, and check that it matches the one in HEAD
+    # Get the dir prefix from the options, and check that it matches HEAD
     local detached=false prefix="${__opts_ref[dir]}"
     [[ -z "$merged$split_commit" ]] || detached=true
     "$detached" || { # check if not already a detached commit
@@ -2104,7 +2549,7 @@ gst.seal() {
         gst.crt "HEAD is a detached commit of '$dir' already"
     "$detached" || dir="$prefix"
 
-    # Get the dir's tree hash of HEAD, or an empty tree if it has none
+    # Get the dir's tree hash of HEAD, or hash of an empty tree if it has none
     local tree='' new_commit="$split_commit"
     gst.__subtree_for_commit HEAD "$dir" tree
     [[ -n "$tree" || -n "$merged" ]] || gst.__get_empty_tree tree
@@ -2216,17 +2661,45 @@ gst.drop_cache() {
     done
 }
 
+# Fetch from the repository of the subtree, without merging. Leave its tags out
+# unless asked for, and give them the prefix then.
+# $1: name of the options dict
+# $2: repository
+# $3 (optional): ref
+gst.fetch() {
+    local -n __opts_ref="$1"
+    [[ $# -eq 2 || $# -eq 3 ]] ||
+        gst.crt "you must provide <repository> [<ref>]"
+    [[ $# -eq 2 ]] || gst.__ensure_valid_ref_format "$3"
+    git fetch --no-tags "${@:2}" || exit
+    ! "${__opts_ref[tags]}" || gst.__fetch_tags "$1" "$2"
+}
+
 # Fetch a ref of a repository and merge it into the subtree.
 # $1: name of the options dict
 # $2: repository
 # $3: ref
 gst.pull() {
+    local -n __opts_ref="$1"
     [[ $# -eq 3 ]] || gst.crt "you must provide <repository> <ref>"
     local repository="$2" ref="$3"
     gst.__ensure_clean
     gst.__ensure_valid_ref_format "$ref"
     git fetch "$repository" "$ref" || exit
-    gst.merge "$1" FETCH_HEAD "$repository"
+    "${__opts_ref[tags]}" || {
+        gst.merge "$1" FETCH_HEAD "$repository"
+        return
+    }
+    # Make the tags once their commits are merged. Merge in a subshell, as it
+    # exits where there is nothing to do.
+    local status=0
+    (gst.merge "$1" FETCH_HEAD "$repository") || status=$?
+    [[ $status -eq 0 ]] || {
+        gst.err "no tags fetched. After the merge is committed, run" \
+            "'git subtree fetch --tags'."
+        exit "$status"
+    }
+    gst.__fetch_tags "$1" "$repository"
 }
 
 # Split the subtree of a commit and push it to a branch of a repository.
@@ -2257,7 +2730,13 @@ gst.push() {
     # but dropped
     local force=''
     [[ "$3" != +* ]] || force=+
-    git push "$repository" "$force$localrev":"refs/heads/$remoteref"
+    # Push the branch and the tags together, or nothing
+    local -a tag_refspecs=() atomic=()
+    ! "${__opts_ref[tags]}" || gst.__find_tags_to_push \
+        "$1" "$localrev_presplit" "$repository" tag_refspecs
+    [[ ${#tag_refspecs[@]} -eq 0 ]] || atomic=(--atomic)
+    git push "${atomic[@]}" "$repository" \
+        "$force$localrev":"refs/heads/$remoteref" "${tag_refspecs[@]}"
 }
 
 gst.main "$@"
