@@ -632,3 +632,16 @@ test_subtree_descendant_check() {
         test "$(git rev-list --count subtree_tip..subtree_branch)" = 0 || exit 1
     ) || fail
 } >&"$_OUT" 2>&1
+
+# Print the version, also outside of a repository, and take nothing else
+test_version() {
+    mkdir outside || fail
+    cd outside || fail
+    export GIT_CEILING_DIRECTORIES="${PWD%/*}"
+    assert_fails "git rev-parse --git-dir"
+    assert_equals "git st version 0.1" "$(git st version)"
+    assert_fails "git st version extra"
+    assert_fails "git st version --quiet"
+    assert_equals "fatal: version takes no arguments" \
+        "$(git st version extra 2>&1)"
+} >&"$_OUT" 2>&1

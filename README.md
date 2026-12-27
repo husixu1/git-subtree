@@ -365,6 +365,10 @@ git st drop-cache [--prefix=<prefix>]       # remove the cache of one subtree, o
 git config 'gc.refs/subtree-cache/*.reflogExpireUnreachable' never   # keep the results forever
 ```
 
+## The version
+
+`git st version` prints the version of the script. The command also works outside of a repository.
+
 ## Options
 
 | Option | Commands | Effect |
@@ -434,8 +438,8 @@ The name of a function shows the place in the script:
   namespace use a private function.
 
 Each command has a namespace of the same name for the helpers, such as `gst.split.*`. The commands
-are `add`, `split`, `merge`, `fetch`, `pull`, `push`, `unpack`, `seal` and `drop_cache`. Several
-commands share the other namespaces:
+are `add`, `split`, `merge`, `fetch`, `pull`, `push`, `unpack`, `seal`, `drop_cache` and `version`.
+Several commands share the other namespaces:
 
 | Namespace | Content | Main functions |
 |---|---|---|
@@ -709,7 +713,8 @@ In this example, the second split handles only `c3` and `c4`. A full split gives
 Each cache is a directory `subtree-cache/<options>-<mappings>/`:
 
 - `<options>` is a hash of the options that change the result: the prefix, `--annotate`, `-S`,
-  `--onto` and `--ignore-joins`.
+  `--onto` and `--ignore-joins`. The major version of the script is also in the hash. For example,
+  version 1.0 doesn't use the caches of version 0.1.
 - `<mappings>` is a hash of the split commits that `--onto` and the trailers give.
 
 The directory has these files:

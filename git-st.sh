@@ -162,6 +162,7 @@ git st fetch --prefix=<prefix> <repository> [<ref>]
 git st unpack [--prefix=<prefix>] [--stdout] [<commit>...]
 git st seal [--prefix=<prefix>] [-S[=<key-id>]] [<commit>]
 git st drop-cache [--prefix=<prefix>]
+git st version
 --
 h,help!       show the help
 q,quiet!      quiet
@@ -211,6 +212,7 @@ gst.args.__get_allowed_groups() {
     fetch) __res_ref='common force tags' ;;
     unpack) __res_ref='common unpack' ;;
     seal | drop-cache) __res_ref='common' ;;
+    version) __res_ref='' ;;
     *) gst.crt "unknown command '$1'" ;;
     esac
 }
@@ -641,11 +643,13 @@ gst.cache.get_dir() {
 # $2: name of the result variable holding the hash
 gst.cache.__hash_options() {
     local -n __opts_ref="$1" __res_ref="$2"
-    local onto_ids='' cache_version=5
+    # Caches of another major version stay unused
+    local onto_ids='' version=''
+    gst.version.get version
     local -a onto=()
     read -r -a onto <<<"${__opts_ref[onto]}"
     [[ ${#onto[@]} -eq 0 ]] || onto_ids=$(git rev-parse "${onto[@]}")
-    __res_ref=$(printf '%s\n' "$cache_version" "${__opts_ref[dir]}" \
+    __res_ref=$(printf '%s\n' "${version%%.*}" "${__opts_ref[dir]}" \
         "${__opts_ref[annotate]}" "${__opts_ref[gpg_sign]}" "$onto_ids" \
         "${__opts_ref[ignore_joins]}" | git hash-object --stdin) || exit
 }
@@ -3400,6 +3404,26 @@ gst.drop_cache.__find_all_caches() {
     wait "$!" || exit
 }
 
+# gst.version: command version ================================================
+
+# Print the version of this script.
+# $@: arguments, must be empty
+gst.version() {
+    [[ $# -eq 0 ]] || gst.crt "version takes no arguments"
+    local version=''
+    gst.version.get version
+    printf 'git st version %s\n' "$version"
+}
+
+# Get the version: `<major>.<minor>`. The major version is part of the name of
+# each cache. Raise the major version when the same options give other split
+# commits, or when the files of a cache change.
+# $1: name of the result variable holding the version
+gst.version.get() {
+    local -n __res_ref="$1"
+    __res_ref=0.1
+}
+
 # Main ========================================================================
 
 # Read the options and run the command.
@@ -3409,19 +3433,24 @@ gst.main() {
     gst.__check_installation
     local -a args=()
     gst.args.normalize args "$@"
+    local -A opts=()
+    gst.args.parse opts "${args[@]}"
+    local -a command_args=("${args[@]:opts[arguments_start]}")
+    # Show the version outside of a repository too
+    [[ "${opts[command]}" != version ]] || {
+        gst.version "${command_args[@]}"
+        return
+    }
+
     # shellcheck source=/dev/null
     source git-sh-setup
     require_work_tree
-
-    local -A opts=()
-    gst.args.parse opts "${args[@]}"
     log_quiet="${opts[quiet]}"
     log_debug="${opts[debug]}"
     gst.args.check_prefix "${opts[command]}" "${opts[prefix]}"
     gst.args.check_combinations opts
     gst.args.clean_prefix "${opts[prefix]}" "opts[dir]"
 
-    local -a command_args=("${args[@]:opts[arguments_start]}")
     gst.dbg "command: {${opts[command]}}"
     gst.dbg "quiet: {${opts[quiet]}}"
     gst.dbg "dir: {${opts[dir]}}"

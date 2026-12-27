@@ -261,6 +261,20 @@ test_drop_cache() {
     assert_fails "git cat-file -e $split2"
 } >&"$_OUT" 2>&1
 
+# Name caches by the major version, so that a new one splits again
+test_cache_of_major_version() {
+    local version='' options_hash=''
+    __test.create_history repo 3 || fail
+    cd repo || fail
+    __test.split >/dev/null || fail
+    version="$(git st version)" || fail
+    version="${version##* }"
+    options_hash="$(printf '%s\n' "${version%%.*}" lib '' '' '' false |
+        git hash-object --stdin)" || fail
+    local -a caches=(.git/subtree-cache/*)
+    assert_equals "$options_hash" "$(basename "${caches[0]%-*}")"
+} >&"$_OUT" 2>&1
+
 # Share the cache between worktrees, which share the refs that keep it
 test_cache_shared_by_worktrees() {
     __test.create_history repo 6 || fail
